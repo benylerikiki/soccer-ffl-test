@@ -89,8 +89,72 @@ def _slug_name(txt: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", _normalize_token(txt)).strip("_")
 
 
+# ==============================================================================
+# CACHES DONNÉES, MÉDIAS & POLICES
+# ==============================================================================
 @st.cache_data(show_spinner=False)
-def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR) -> dict[str, dict]:
+def _cached_players_df() -> pd.DataFrame:
+    return load_players_df()
+
+
+@st.cache_data(show_spinner=False)
+def _cached_jokers_df() -> pd.DataFrame:
+    return load_jokers_df()
+
+
+@st.cache_data(show_spinner=False)
+def _cached_states_df() -> pd.DataFrame:
+    return load_injuries_states_df()
+
+
+@st.cache_data(show_spinner=False)
+def _cached_field_positions_df() -> pd.DataFrame:
+    return load_field_positions_df()
+
+
+@st.cache_data(show_spinner=False)
+def _cached_generations_cfg_df() -> pd.DataFrame:
+    return load_generations_config_df()
+
+
+@st.cache_data(show_spinner=False)
+def _cached_cards_cfg_df() -> pd.DataFrame:
+    return load_cards_config_df()
+
+
+@st.cache_data(show_spinner=False)
+def _cached_history_df() -> pd.DataFrame:
+    return load_history_df()
+
+
+def _invalidate_data_caches():
+    _cached_players_df.clear()
+    _cached_jokers_df.clear()
+    _cached_states_df.clear()
+    _cached_field_positions_df.clear()
+    _cached_generations_cfg_df.clear()
+    _cached_cards_cfg_df.clear()
+    _cached_history_df.clear()
+    _sync_local_fields_and_load_catalog.clear()
+
+
+def _dir_signature(folders: list[str]) -> tuple:
+    sig = []
+    for folder in folders:
+        if not os.path.isdir(folder):
+            continue
+        try:
+            for fname in sorted(os.listdir(folder)):
+                fpath = os.path.join(folder, fname) if folder != "." else fname
+                if os.path.isfile(fpath):
+                    sig.append((folder, fname, os.path.getmtime(fpath)))
+        except Exception:
+            continue
+    return tuple(sig)
+
+
+@st.cache_data(show_spinner=False)
+def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR, _sig: tuple = ()) -> dict[str, dict]:
     catalog: dict[str, dict] = {}
     if not os.path.isdir(fonts_dir):
         return catalog
@@ -129,7 +193,7 @@ def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR) -> dict[str, dict]:
 
 
 @st.cache_data(show_spinner=False)
-def _scan_card_images() -> dict[str, str]:
+def _scan_card_images(_sig: tuple = ()) -> dict[str, str]:
     found: dict[str, str] = {}
     exts = {".png", ".jpg", ".jpeg", ".webp"}
     mime_map = {
@@ -143,7 +207,7 @@ def _scan_card_images() -> dict[str, str]:
         if not os.path.isdir(folder):
             continue
         for fname in sorted(os.listdir(folder)):
-            fpath = os.path.join(folder, fname)
+            fpath = os.path.join(folder, fname) if folder != "." else fname
             if not os.path.isfile(fpath):
                 continue
             stem, ext = os.path.splitext(fname)
@@ -163,6 +227,81 @@ def _scan_card_images() -> dict[str, str]:
             except Exception:
                 continue
     return found
+
+
+@st.cache_data(show_spinner=False)
+def _file_to_data_url_cached(fpath: str, mtime: float) -> str:
+    ext = os.path.splitext(fpath)[1].lower()
+    mime_map = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+    }
+    mime = mime_map.get(ext, "image/png")
+    with open(fpath, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+@st.cache_data(show_spinner=False)
+def _resolve_photo_src_cached(photo_val: str, player_name: str, _sig: tuple) -> str:
+    p = str(photo_val or "").strip()
+    if p.lower() == "nan":
+        p = ""
+
+    if p.startswith("data:image") or p.startswith("http://") or p.startswith("https://"):
+        return p
+
+    exts = (".png", ".jpg", ".jpeg", ".webp")
+    candidates_names: list[str] = []
+
+    if p:
+        candidates_names.append(p)
+        if not os.path.splitext(p)[1]:
+            for e in exts:
+                candidates_names.append(f"{p}{e}")
+        slug_p = _slug_name(os.path.splitext(p)[0])
+        if slug_p:
+            for e in exts:
+                candidates_names.append(f"{slug_p}{e}")
+
+    if player_name:
+        slug_n = _slug_name(player_name)
+        flat_n = re.sub(r"[^a-z0-9]", "", _normalize_token(player_name))
+        for base_n in (slug_n, flat_n):
+            if base_n:
+                for e in exts:
+                    candidates_names.append(f"{base_n}{e}")
+
+    for folder in PHOTOS_DIRS:
+        if not os.path.isdir(folder):
+            continue
+        for cname in candidates_names:
+            fpath = os.path.join(folder, cname) if folder != "." else cname
+            if os.path.isfile(fpath):
+                return _file_to_data_url_cached(fpath, os.path.getmtime(fpath))
+
+        try:
+            dir_files = {f.lower(): f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f))}
+            for cname in candidates_names:
+                hit = dir_files.get(cname.lower())
+                if hit:
+                    fpath = os.path.join(folder, hit) if folder != "." else hit
+                    return _file_to_data_url_cached(fpath, os.path.getmtime(fpath))
+        except Exception:
+            pass
+
+    return ""
+
+
+def _find_photo_src(photo_val: str, player_name: str = "", photo_sig: tuple | None = None) -> str:
+    sig = photo_sig if photo_sig is not None else _dir_signature(PHOTOS_DIRS)
+    return _resolve_photo_src_cached(str(photo_val or ""), str(player_name or ""), sig)
+
+
+def _has_player_photo(photo_val: str, player_name: str = "", photo_sig: tuple | None = None) -> bool:
+    return bool(_find_photo_src(photo_val, player_name=player_name, photo_sig=photo_sig))
 
 
 def _resolve_card_bg_src(series_label: str, card_images_map: dict[str, str]) -> str:
@@ -229,74 +368,6 @@ def _get_card_photo_placement(series_label: str, cards_cfg_df: pd.DataFrame) -> 
     }
 
 
-def _file_to_data_url(fpath: str) -> str:
-    ext = os.path.splitext(fpath)[1].lower()
-    mime_map = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp",
-    }
-    mime = mime_map.get(ext, "image/png")
-    with open(fpath, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode("ascii")
-    return f"data:{mime};base64,{b64}"
-
-
-def _find_photo_src(photo_val: str, player_name: str = "") -> str:
-    p = str(photo_val or "").strip()
-    if p.lower() == "nan":
-        p = ""
-
-    if p.startswith("data:image") or p.startswith("http://") or p.startswith("https://"):
-        return p
-
-    exts = (".png", ".jpg", ".jpeg", ".webp")
-    candidates_names: list[str] = []
-
-    if p:
-        candidates_names.append(p)
-        if not os.path.splitext(p)[1]:
-            for e in exts:
-                candidates_names.append(f"{p}{e}")
-        slug_p = _slug_name(os.path.splitext(p)[0])
-        if slug_p:
-            for e in exts:
-                candidates_names.append(f"{slug_p}{e}")
-
-    if player_name:
-        slug_n = _slug_name(player_name)
-        flat_n = re.sub(r"[^a-z0-9]", "", _normalize_token(player_name))
-        for base_n in (slug_n, flat_n):
-            if base_n:
-                for e in exts:
-                    candidates_names.append(f"{base_n}{e}")
-
-    for folder in PHOTOS_DIRS:
-        if not os.path.isdir(folder):
-            continue
-        for cname in candidates_names:
-            fpath = os.path.join(folder, cname) if folder != "." else cname
-            if os.path.isfile(fpath):
-                return _file_to_data_url(fpath)
-
-        try:
-            dir_files = {f.lower(): f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f))}
-            for cname in candidates_names:
-                hit = dir_files.get(cname.lower())
-                if hit:
-                    fpath = os.path.join(folder, hit) if folder != "." else hit
-                    return _file_to_data_url(fpath)
-        except Exception:
-            pass
-
-    return ""
-
-
-def _has_player_photo(photo_val: str, player_name: str = "") -> bool:
-    return bool(_find_photo_src(photo_val, player_name=player_name))
-
-
 def _get_font_face_css(fonts_catalog: dict[str, dict], selected_font_file: str) -> tuple[str, str]:
     font_faces_css = []
     for info in fonts_catalog.values():
@@ -324,7 +395,6 @@ def _apply_local_font_theme(
     fonts_catalog: dict[str, dict],
     selected_font_file: str,
     card_title_px: int,
-    card_radius_px: int,
 ):
     faces_css, active_family = _get_font_face_css(fonts_catalog, selected_font_file)
     name_px = max(16, int(round(card_title_px * 1.45)))
@@ -394,7 +464,8 @@ def _parse_whatsapp_attendance(raw_text: str, players_df: pd.DataFrame) -> tuple
     return detected_players, detected_jokers, unmatched_lines
 
 
-def _sync_local_fields_and_load_catalog():
+@st.cache_data(show_spinner=False)
+def _sync_local_fields_and_load_catalog(_sig: tuple = ()):
     local_files = sorted([
         f
         for f in os.listdir(FIELDS_DIR)
@@ -409,6 +480,7 @@ def _sync_local_fields_and_load_catalog():
         }
         for _, r in cat_df.iterrows()
     }
+    added_local = False
     for fname in local_files:
         if fname not in cat_map:
             with open(os.path.join(FIELDS_DIR, fname), "rb") as f:
@@ -417,14 +489,16 @@ def _sync_local_fields_and_load_catalog():
                     display_name=os.path.splitext(fname)[0],
                     image_bytes=f.read(),
                 )
-    cat_df = load_fields_catalog_df()
-    cat_map = {
-        r["file_key"]: {
-            "display_name": r["display_name"],
-            "image_b64": r["image_b64"],
+            added_local = True
+    if added_local:
+        cat_df = load_fields_catalog_df()
+        cat_map = {
+            r["file_key"]: {
+                "display_name": r["display_name"],
+                "image_b64": r["image_b64"],
+            }
+            for _, r in cat_df.iterrows()
         }
-        for _, r in cat_df.iterrows()
-    }
     all_keys = list(dict.fromkeys(list(cat_map.keys()) + local_files))
     return all_keys, cat_map
 
@@ -439,7 +513,7 @@ def _compute_team_stats(team_players: list[dict]) -> tuple[int, int, int, int]:
     return (int(att), int(dfn), int(gk), int(col))
 
 
-def _balance_teams(pool: list[dict], tries: int = 500) -> tuple[list[dict], list[dict]]:
+def _balance_teams(pool: list[dict], tries: int = 300) -> tuple[list[dict], list[dict]]:
     if not pool:
         return ([], [])
     if len(pool) == 1:
@@ -471,9 +545,14 @@ def _build_raw_card_html(
     photo_cfg: dict,
     font_px: int = 12,
     extra_style: str = "",
+    photo_sig: tuple | None = None,
 ) -> str:
     card_bg_src = _resolve_card_bg_src(series_label, card_images_map)
-    photo_src = _find_photo_src(player_data.get("Photo", ""), player_name=player_data.get("Nom", ""))
+    photo_src = _find_photo_src(
+        player_data.get("Photo", ""),
+        player_name=player_data.get("Nom", ""),
+        photo_sig=photo_sig,
+    )
 
     p_size = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
     p_x = float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))
@@ -519,6 +598,7 @@ def _render_players_card_preview(
     photo_cfg: dict,
     font_px: int = 12,
     cols_per_row: int = 5,
+    photo_sig: tuple | None = None,
 ):
     if not players_list:
         st.info("Coche des joueurs dans la liste ci-dessus pour voir l'aperçu de leurs cartes avant la génération du match.")
@@ -532,6 +612,7 @@ def _render_players_card_preview(
             card_images_map=card_images_map,
             photo_cfg=photo_cfg,
             font_px=font_px,
+            photo_sig=photo_sig,
         )
         with cols[idx % len(cols)]:
             st.markdown(card_html, unsafe_allow_html=True)
@@ -584,6 +665,7 @@ def _render_field_composition(
     show_grid_for_slot: bool = False,
     height_px: int = 640,
     series_label: str = "card",
+    photo_sig: tuple | None = None,
 ):
     info = cat_map.get(field_key, {})
     title = info.get("display_name") or os.path.splitext(field_key)[0]
@@ -595,16 +677,10 @@ def _render_field_composition(
 
     assignments = {}
     for idx, slot_id in enumerate(t1_slots):
-        if idx < len(team1):
-            assignments[slot_id] = team1[idx]
-        else:
-            assignments[slot_id] = {"Nom": f"E1-{idx + 1}", "Note": "", "Photo": ""}
+        assignments[slot_id] = team1[idx] if idx < len(team1) else {"Nom": f"E1-{idx + 1}", "Note": "", "Photo": ""}
 
     for idx, slot_id in enumerate(t2_slots):
-        if idx < len(team2):
-            assignments[slot_id] = team2[idx]
-        else:
-            assignments[slot_id] = {"Nom": f"E2-{idx + 1}", "Note": "", "Photo": ""}
+        assignments[slot_id] = team2[idx] if idx < len(team2) else {"Nom": f"E2-{idx + 1}", "Note": "", "Photo": ""}
 
     overlay_parts = []
     for slot_id, _, def_x, def_y, def_scale in DEFAULT_SLOTS:
@@ -625,6 +701,7 @@ def _render_field_composition(
             photo_cfg=photo_cfg,
             font_px=card_title_px,
             extra_style="width:100%;height:100%;",
+            photo_sig=photo_sig,
         )
 
         overlay_parts.append(
@@ -665,7 +742,12 @@ def _render_field_composition(
     components.html(full_html, height=height_px, scrolling=False)
 
 
-def _normalize_history_team_list(raw_json_str: str, names_csv: str, players_df: pd.DataFrame) -> list[dict]:
+def _normalize_history_team_list(
+    raw_json_str: str,
+    names_csv: str,
+    players_df: pd.DataFrame,
+    photo_sig: tuple | None = None,
+) -> list[dict]:
     p_lookup = {str(r["Nom du Joueur"]): r for _, r in players_df.iterrows()} if not players_df.empty else {}
     parsed = []
     if raw_json_str and str(raw_json_str).strip() not in ("", "nan", "None"):
@@ -692,7 +774,7 @@ def _normalize_history_team_list(raw_json_str: str, names_csv: str, players_df: 
                         "Collectif": col,
                         "Note": note,
                         "Photo": ph,
-                        "HasPhoto": _has_player_photo(ph, player_name=nom),
+                        "HasPhoto": _has_player_photo(ph, player_name=nom, photo_sig=photo_sig),
                     })
         except Exception:
             parsed = []
@@ -722,16 +804,21 @@ def _normalize_history_team_list(raw_json_str: str, names_csv: str, players_df: 
             "Collectif": col,
             "Note": round((att + dfn + col) / 3),
             "Photo": ph,
-            "HasPhoto": _has_player_photo(ph, player_name=nom),
+            "HasPhoto": _has_player_photo(ph, player_name=nom, photo_sig=photo_sig),
         })
     return fallback
 
 
 st.title("⚽ Soccer FFL Kompo")
 
-fonts_catalog = _load_local_fonts_catalog(FONTS_DIR)
+fonts_sig = _dir_signature([FONTS_DIR])
+cards_sig = _dir_signature(CARD_DIRS)
+photos_sig = _dir_signature(PHOTOS_DIRS)
+fields_sig = _dir_signature([FIELDS_DIR])
+
+fonts_catalog = _load_local_fonts_catalog(FONTS_DIR, fonts_sig)
 font_file_keys = list(fonts_catalog.keys())
-card_images_map = _scan_card_images()
+card_images_map = _scan_card_images(cards_sig)
 
 preferred_default_font = (
     DEFAULT_FONT_FILENAME
@@ -746,16 +833,14 @@ if "ui_font_file" not in st.session_state or (
 
 if "ui_card_font_px" not in st.session_state:
     st.session_state["ui_card_font_px"] = 12
-if "ui_card_radius_px" not in st.session_state:
-    st.session_state["ui_card_radius_px"] = 0
 
-all_field_keys, catalog_map = _sync_local_fields_and_load_catalog()
-players_df = load_players_df()
-jokers_df = load_jokers_df()
-states_df = load_injuries_states_df()
-fp_df = load_field_positions_df()
-gen_cfg_df = load_generations_config_df()
-cards_cfg_df = load_cards_config_df()
+all_field_keys, catalog_map = _sync_local_fields_and_load_catalog(fields_sig)
+players_df = _cached_players_df()
+jokers_df = _cached_jokers_df()
+states_df = _cached_states_df()
+fp_df = _cached_field_positions_df()
+gen_cfg_df = _cached_generations_cfg_df()
+cards_cfg_df = _cached_cards_cfg_df()
 
 series_choices = list(DEFAULT_SERIES)
 for df_src, col_name in ((cards_cfg_df, "Génération"), (gen_cfg_df, "Génération")):
@@ -769,7 +854,6 @@ _apply_local_font_theme(
     fonts_catalog=fonts_catalog,
     selected_font_file=st.session_state["ui_font_file"],
     card_title_px=int(st.session_state["ui_card_font_px"]),
-    card_radius_px=int(st.session_state["ui_card_radius_px"]),
 )
 
 tab_match, tab_players, tab_jokers, tab_states, tab_calib, tab_history = st.tabs([
@@ -786,7 +870,7 @@ photo_lookup = {}
 if not players_df.empty:
     for _, r in players_df.iterrows():
         pname_str = str(r["Nom du Joueur"])
-        photo_lookup[pname_str] = _has_player_photo(r.get("Photo", ""), player_name=pname_str)
+        photo_lookup[pname_str] = _has_player_photo(r.get("Photo", ""), player_name=pname_str, photo_sig=photos_sig)
 
 
 def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fonts) :"):
@@ -930,7 +1014,7 @@ with tab_match:
             "Collectif": col,
             "Note": note,
             "Photo": ph,
-            "HasPhoto": _has_player_photo(ph, player_name=pname),
+            "HasPhoto": photo_lookup.get(pname, False),
         })
 
     st.divider()
@@ -960,6 +1044,7 @@ with tab_match:
         photo_cfg=match_photo_cfg,
         font_px=int(st.session_state["ui_card_font_px"]),
         cols_per_row=5,
+        photo_sig=photos_sig,
     )
 
     if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", key="btn_balance_teams"):
@@ -1007,6 +1092,7 @@ with tab_match:
             card_title_px=int(st.session_state["ui_card_font_px"]),
             height_px=640,
             series_label=cur_series_match,
+            photo_sig=photos_sig,
         )
 
     if (t1 or t2) and st.button("💾 Enregistrer ce match dans l'historique", key="btn_save_history"):
@@ -1022,6 +1108,7 @@ with tab_match:
             team1_json=json.dumps(t1, ensure_ascii=False),
             team2_json=json.dumps(t2, ensure_ascii=False),
         )
+        _invalidate_data_caches()
         st.success(f"Match {match_id} enregistré dans l'historique.")
 
 # ==============================================================================
@@ -1040,6 +1127,7 @@ with tab_players:
     )
     if st.button("💾 Sauvegarder les joueurs", key="btn_save_players"):
         save_players_df(edited_players)
+        _invalidate_data_caches()
         st.success("Joueurs enregistrés dans la BDD.")
         st.rerun()
 
@@ -1056,6 +1144,7 @@ with tab_jokers:
     )
     if st.button("💾 Sauvegarder les jokers", key="btn_save_jokers"):
         save_jokers_df(edited_jokers)
+        _invalidate_data_caches()
         st.success("Jokers enregistrés dans la BDD.")
         st.rerun()
 
@@ -1072,6 +1161,7 @@ with tab_states:
     )
     if st.button("💾 Sauvegarder les états", key="btn_save_states"):
         save_injuries_states_df(edited_states)
+        _invalidate_data_caches()
         st.success("États enregistrés dans la BDD.")
         st.rerun()
 
@@ -1113,6 +1203,7 @@ with tab_calib:
                     display_name=final_lbl,
                     image_bytes=uploaded_field.getvalue(),
                 )
+                _invalidate_data_caches()
                 st.success(f"Terrain « {final_lbl} » ajouté en BDD.")
                 st.rerun()
 
@@ -1142,11 +1233,13 @@ with tab_calib:
                     if st.button("💾 Renommer", key=f"btn_rename_apply_{selected_key}"):
                         if edited_field_name.strip():
                             rename_field_display_name(selected_key, edited_field_name.strip())
+                            _invalidate_data_caches()
                             st.success(f"Renommé en « {edited_field_name.strip()} ».")
                             st.rerun()
                 with act_c2:
                     if st.button("🗑️ Supprimer BDD", key=f"btn_delete_field_db_{selected_key}"):
                         delete_field_catalog_item(selected_key)
+                        _invalidate_data_caches()
                         st.warning(f"« {cur_name} » supprimé de la BDD.")
                         st.rerun()
 
@@ -1194,6 +1287,7 @@ with tab_calib:
                         y_norm = max(0.0, min(1.0, pos_dict[slot_id]["y"] / 100.0))
                         pos_dict[slot_id]["scale"] = round(0.85 + (y_norm - 0.5) * 2.0 * persp_intensity, 2)
                     save_field_position(selected_key, card_size_pct, pos_dict)
+                    _invalidate_data_caches()
                     st.rerun()
 
             slot_label_map = {s[0]: s[1] for s in DEFAULT_SLOTS}
@@ -1254,16 +1348,19 @@ with tab_calib:
                 show_grid_for_slot=True,
                 height_px=640,
                 series_label=calib_series,
+                photo_sig=photos_sig,
             )
 
             save_c1, save_c2 = st.columns([1, 1])
             with save_c1:
                 if st.button("💾 Enregistrer les positions", type="primary", key=f"btn_save_fpos_{selected_key}"):
                     save_field_position(selected_key, card_size_pct, pos_dict)
+                    _invalidate_data_caches()
                     st.success(f"Positions enregistrées pour « {active_title} ».")
             with save_c2:
                 if st.button("↩️ Réinitialiser ce terrain", key=f"btn_reset_fpos_{selected_key}"):
                     delete_field_position(selected_key)
+                    _invalidate_data_caches()
                     st.info("Positions réinitialisées.")
                     st.rerun()
 
@@ -1271,6 +1368,7 @@ with tab_calib:
         st.caption("Positionnement photo dans la carte (`Taille (%)`, `Pos_X (%)`, `Pos_Y (%)`) pour chaque génération (`card`, `fc-26`, `fc-27`, `fut-20`..`fut-25`).")
         if st.button("📥 Importer depuis database_cartes_config.xlsx", key="btn_imp_gen_excel"):
             res = import_generations_config_excel(force_overwrite=True)
+            _invalidate_data_caches()
             if res.get("error"):
                 st.error(res["error"])
             else:
@@ -1280,6 +1378,7 @@ with tab_calib:
         edited_cards_cfg = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_cfg_editor")
         if st.button("💾 Sauvegarder config cartes", key="btn_save_cards_cfg"):
             save_cards_config_df(edited_cards_cfg)
+            _invalidate_data_caches()
             st.success("Configuration des cartes enregistrée.")
             st.rerun()
 
@@ -1292,7 +1391,7 @@ with tab_calib:
             new_card_px = st.slider(
                 "Taille texte cartes (px) :",
                 min_value=9,
-                max_value=18,
+                max_value=22,
                 value=int(st.session_state.get("ui_card_font_px", 12)),
                 step=1,
                 key="sld_card_font_px",
@@ -1308,7 +1407,7 @@ with tab_calib:
 # ==============================================================================
 with tab_history:
     st.subheader("📜 Historique des Matchs & Régénération")
-    hist_df = load_history_df()
+    hist_df = _cached_history_df()
     if hist_df.empty:
         st.info("Aucun match enregistré pour le moment.")
     else:
@@ -1334,8 +1433,18 @@ with tab_history:
         )
 
         h_selected_row = hist_df.iloc[sel_hist_idx]
-        cand_t1 = _normalize_history_team_list(h_selected_row.get("Team1_JSON", ""), h_selected_row.get("T1_Joueurs", ""), players_df)
-        cand_t2 = _normalize_history_team_list(h_selected_row.get("Team2_JSON", ""), h_selected_row.get("T2_Joueurs", ""), players_df)
+        cand_t1 = _normalize_history_team_list(
+            h_selected_row.get("Team1_JSON", ""),
+            h_selected_row.get("T1_Joueurs", ""),
+            players_df,
+            photo_sig=photos_sig,
+        )
+        cand_t2 = _normalize_history_team_list(
+            h_selected_row.get("Team2_JSON", ""),
+            h_selected_row.get("T2_Joueurs", ""),
+            players_df,
+            photo_sig=photos_sig,
+        )
         cand_all_players = cand_t1 + cand_t2
 
         h_series = _render_card_selector_after_selection(
@@ -1363,6 +1472,7 @@ with tab_history:
             photo_cfg=hist_photo_cfg,
             font_px=int(st.session_state["ui_card_font_px"]),
             cols_per_row=5,
+            photo_sig=photos_sig,
         )
 
         def _cb_regen_history_here(m_idx: int, f_key: str, u_series: str):
@@ -1405,8 +1515,18 @@ with tab_history:
             active_h_idx = st.session_state.get("hist_active_preview_idx", sel_hist_idx)
             active_h_field = st.session_state.get("hist_active_field", regen_field)
             h_row = hist_df.iloc[active_h_idx]
-            ht1 = _normalize_history_team_list(h_row.get("Team1_JSON", ""), h_row.get("T1_Joueurs", ""), players_df)
-            ht2 = _normalize_history_team_list(h_row.get("Team2_JSON", ""), h_row.get("T2_Joueurs", ""), players_df)
+            ht1 = _normalize_history_team_list(
+                h_row.get("Team1_JSON", ""),
+                h_row.get("T1_Joueurs", ""),
+                players_df,
+                photo_sig=photos_sig,
+            )
+            ht2 = _normalize_history_team_list(
+                h_row.get("Team2_JSON", ""),
+                h_row.get("T2_Joueurs", ""),
+                players_df,
+                photo_sig=photos_sig,
+            )
 
             if active_h_field:
                 fp_h = fp_df[fp_df["field_name"] == active_h_field]
@@ -1432,4 +1552,5 @@ with tab_history:
                     card_title_px=int(st.session_state["ui_card_font_px"]),
                     height_px=640,
                     series_label=active_h_series,
+                    photo_sig=photos_sig,
                 )
