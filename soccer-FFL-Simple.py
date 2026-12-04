@@ -154,6 +154,82 @@ def _dir_signature(folders: list[str]) -> tuple:
 
 
 @st.cache_data(show_spinner=False)
+def _build_photos_file_index(_sig: tuple = ()) -> dict[str, str]:
+    """Indexe en une passe tous les chemins de fichiers photos disponibles (sans les lire)."""
+    index: dict[str, str] = {}
+    exts = {".png", ".jpg", ".jpeg", ".webp"}
+    for folder in PHOTOS_DIRS:
+        if not os.path.isdir(folder):
+            continue
+        try:
+            for fname in sorted(os.listdir(folder)):
+                fpath = os.path.join(folder, fname) if folder != "." else fname
+                if not os.path.isfile(fpath):
+                    continue
+                stem, ext = os.path.splitext(fname)
+                if ext.lower() not in exts:
+                    continue
+                index.setdefault(fname.lower(), fpath)
+                index.setdefault(stem.lower(), fpath)
+                index.setdefault(_slug_name(stem), fpath)
+        except Exception:
+            continue
+    return index
+
+
+def _locate_photo_path(photo_val: str, player_name: str, photo_index: dict[str, str]) -> str:
+    p = str(photo_val or "").strip()
+    if p.lower() == "nan":
+        p = ""
+
+    if p.startswith("data:image") or p.startswith("http://") or p.startswith("https://"):
+        return p
+
+    keys_to_try: list[str] = []
+    if p:
+        keys_to_try.append(p.lower())
+        stem_p = os.path.splitext(p)[0]
+        keys_to_try.append(stem_p.lower())
+        keys_to_try.append(_slug_name(stem_p))
+
+    if player_name:
+        slug_n = _slug_name(player_name)
+        flat_n = re.sub(r"[^a-z0-9]", "", _normalize_token(player_name))
+        keys_to_try.extend([player_name.strip().lower(), slug_n, flat_n])
+
+    for k in keys_to_try:
+        if k and k in photo_index:
+            return photo_index[k]
+    return ""
+
+
+@st.cache_data(show_spinner=False)
+def _file_to_data_url_cached(fpath: str, mtime: float) -> str:
+    ext = os.path.splitext(fpath)[1].lower()
+    mime_map = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+    }
+    mime = mime_map.get(ext, "image/png")
+    with open(fpath, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _get_photo_data_url(photo_val: str, player_name: str, photo_index: dict[str, str]) -> str:
+    loc = _locate_photo_path(photo_val, player_name, photo_index)
+    if not loc:
+        return ""
+    if loc.startswith("data:image") or loc.startswith("http://") or loc.startswith("https://"):
+        return loc
+    if os.path.isfile(loc):
+        return _file_to_data_url_cached(loc, os.path.getmtime(loc))
+    return ""
+
+
+@st.cache_data(show_spinner=False)
 def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR, _sig: tuple = ()) -> dict[str, dict]:
     catalog: dict[str, dict] = {}
     if not os.path.isdir(fonts_dir):
@@ -227,81 +303,6 @@ def _scan_card_images(_sig: tuple = ()) -> dict[str, str]:
             except Exception:
                 continue
     return found
-
-
-@st.cache_data(show_spinner=False)
-def _file_to_data_url_cached(fpath: str, mtime: float) -> str:
-    ext = os.path.splitext(fpath)[1].lower()
-    mime_map = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp",
-    }
-    mime = mime_map.get(ext, "image/png")
-    with open(fpath, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode("ascii")
-    return f"data:{mime};base64,{b64}"
-
-
-@st.cache_data(show_spinner=False)
-def _resolve_photo_src_cached(photo_val: str, player_name: str, _sig: tuple) -> str:
-    p = str(photo_val or "").strip()
-    if p.lower() == "nan":
-        p = ""
-
-    if p.startswith("data:image") or p.startswith("http://") or p.startswith("https://"):
-        return p
-
-    exts = (".png", ".jpg", ".jpeg", ".webp")
-    candidates_names: list[str] = []
-
-    if p:
-        candidates_names.append(p)
-        if not os.path.splitext(p)[1]:
-            for e in exts:
-                candidates_names.append(f"{p}{e}")
-        slug_p = _slug_name(os.path.splitext(p)[0])
-        if slug_p:
-            for e in exts:
-                candidates_names.append(f"{slug_p}{e}")
-
-    if player_name:
-        slug_n = _slug_name(player_name)
-        flat_n = re.sub(r"[^a-z0-9]", "", _normalize_token(player_name))
-        for base_n in (slug_n, flat_n):
-            if base_n:
-                for e in exts:
-                    candidates_names.append(f"{base_n}{e}")
-
-    for folder in PHOTOS_DIRS:
-        if not os.path.isdir(folder):
-            continue
-        for cname in candidates_names:
-            fpath = os.path.join(folder, cname) if folder != "." else cname
-            if os.path.isfile(fpath):
-                return _file_to_data_url_cached(fpath, os.path.getmtime(fpath))
-
-        try:
-            dir_files = {f.lower(): f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f))}
-            for cname in candidates_names:
-                hit = dir_files.get(cname.lower())
-                if hit:
-                    fpath = os.path.join(folder, hit) if folder != "." else hit
-                    return _file_to_data_url_cached(fpath, os.path.getmtime(fpath))
-        except Exception:
-            pass
-
-    return ""
-
-
-def _find_photo_src(photo_val: str, player_name: str = "", photo_sig: tuple | None = None) -> str:
-    sig = photo_sig if photo_sig is not None else _dir_signature(PHOTOS_DIRS)
-    return _resolve_photo_src_cached(str(photo_val or ""), str(player_name or ""), sig)
-
-
-def _has_player_photo(photo_val: str, player_name: str = "", photo_sig: tuple | None = None) -> bool:
-    return bool(_find_photo_src(photo_val, player_name=player_name, photo_sig=photo_sig))
 
 
 def _resolve_card_bg_src(series_label: str, card_images_map: dict[str, str]) -> str:
@@ -543,15 +544,15 @@ def _build_raw_card_html(
     series_label: str,
     card_images_map: dict[str, str],
     photo_cfg: dict,
+    photo_index: dict[str, str],
     font_px: int = 12,
     extra_style: str = "",
-    photo_sig: tuple | None = None,
 ) -> str:
     card_bg_src = _resolve_card_bg_src(series_label, card_images_map)
-    photo_src = _find_photo_src(
+    photo_src = player_data.get("_PhotoDataUrl") or _get_photo_data_url(
         player_data.get("Photo", ""),
-        player_name=player_data.get("Nom", ""),
-        photo_sig=photo_sig,
+        player_data.get("Nom", ""),
+        photo_index,
     )
 
     p_size = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
@@ -596,12 +597,12 @@ def _render_players_card_preview(
     series_label: str,
     card_images_map: dict[str, str],
     photo_cfg: dict,
+    photo_index: dict[str, str],
     font_px: int = 12,
     cols_per_row: int = 5,
-    photo_sig: tuple | None = None,
 ):
     if not players_list:
-        st.info("Coche des joueurs dans la liste ci-dessus pour voir l'aperçu de leurs cartes avant la génération du match.")
+        st.info("Coche les joueurs dans la liste ci-dessus puis clique sur « ✅ Valider la sélection des joueurs » pour charger leurs cartes.")
         return
 
     cols = st.columns(min(cols_per_row, len(players_list)))
@@ -611,8 +612,8 @@ def _render_players_card_preview(
             series_label=series_label,
             card_images_map=card_images_map,
             photo_cfg=photo_cfg,
+            photo_index=photo_index,
             font_px=font_px,
-            photo_sig=photo_sig,
         )
         with cols[idx % len(cols)]:
             st.markdown(card_html, unsafe_allow_html=True)
@@ -660,12 +661,12 @@ def _render_field_composition(
     selected_font_file: str,
     card_images_map: dict[str, str],
     photo_cfg: dict,
+    photo_index: dict[str, str],
     card_title_px: int = 12,
     active_slot: str | None = None,
     show_grid_for_slot: bool = False,
     height_px: int = 640,
     series_label: str = "card",
-    photo_sig: tuple | None = None,
 ):
     info = cat_map.get(field_key, {})
     title = info.get("display_name") or os.path.splitext(field_key)[0]
@@ -699,9 +700,9 @@ def _render_field_composition(
             series_label=series_label,
             card_images_map=card_images_map,
             photo_cfg=photo_cfg,
+            photo_index=photo_index,
             font_px=card_title_px,
             extra_style="width:100%;height:100%;",
-            photo_sig=photo_sig,
         )
 
         overlay_parts.append(
@@ -746,7 +747,7 @@ def _normalize_history_team_list(
     raw_json_str: str,
     names_csv: str,
     players_df: pd.DataFrame,
-    photo_sig: tuple | None = None,
+    photo_index: dict[str, str],
 ) -> list[dict]:
     p_lookup = {str(r["Nom du Joueur"]): r for _, r in players_df.iterrows()} if not players_df.empty else {}
     parsed = []
@@ -774,7 +775,7 @@ def _normalize_history_team_list(
                         "Collectif": col,
                         "Note": note,
                         "Photo": ph,
-                        "HasPhoto": _has_player_photo(ph, player_name=nom, photo_sig=photo_sig),
+                        "HasPhoto": bool(_locate_photo_path(ph, nom, photo_index)),
                     })
         except Exception:
             parsed = []
@@ -804,7 +805,7 @@ def _normalize_history_team_list(
             "Collectif": col,
             "Note": round((att + dfn + col) / 3),
             "Photo": ph,
-            "HasPhoto": _has_player_photo(ph, player_name=nom, photo_sig=photo_sig),
+            "HasPhoto": bool(_locate_photo_path(ph, nom, photo_index)),
         })
     return fallback
 
@@ -819,6 +820,7 @@ fields_sig = _dir_signature([FIELDS_DIR])
 fonts_catalog = _load_local_fonts_catalog(FONTS_DIR, fonts_sig)
 font_file_keys = list(fonts_catalog.keys())
 card_images_map = _scan_card_images(cards_sig)
+photos_file_index = _build_photos_file_index(photos_sig)
 
 preferred_default_font = (
     DEFAULT_FONT_FILENAME
@@ -870,7 +872,7 @@ photo_lookup = {}
 if not players_df.empty:
     for _, r in players_df.iterrows():
         pname_str = str(r["Nom du Joueur"])
-        photo_lookup[pname_str] = _has_player_photo(r.get("Photo", ""), player_name=pname_str, photo_sig=photos_sig)
+        photo_lookup[pname_str] = bool(_locate_photo_path(r.get("Photo", ""), pname_str, photos_file_index))
 
 
 def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fonts) :"):
@@ -899,6 +901,51 @@ def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fo
     )
 
 
+def _build_pool_from_names(
+    names_list: list[str],
+    players_df: pd.DataFrame,
+    states_df: pd.DataFrame,
+    photo_index: dict[str, str],
+) -> list[dict]:
+    state_map = {}
+    if not states_df.empty:
+        for _, r in states_df.iterrows():
+            state_map[r["État / Blessure"]] = {
+                "Attaque": int(r["Modif Attaque"]),
+                "Défense": int(r["Modif Défense"]),
+                "Gardien": int(r["Modif Gardien"]),
+                "Collectif": int(r["Modif Collectif"]),
+            }
+
+    p_lookup = {r["Nom du Joueur"]: r for _, r in players_df.iterrows()} if not players_df.empty else {}
+    built_pool = []
+    for pname in names_list:
+        row = p_lookup.get(pname)
+        if row is None:
+            continue
+        st_choice = st.session_state.get(f"pstate_{pname}", "En forme (0)")
+        mod = state_map.get(st_choice, {"Attaque": 0, "Défense": 0, "Gardien": 0, "Collectif": 0})
+        att = max(1, min(10, int(row["Attaque"]) + mod["Attaque"]))
+        dfn = max(1, min(10, int(row["Défense"]) + mod["Défense"]))
+        gk = max(1, min(10, int(row["Gardien"]) + mod["Gardien"]))
+        col = max(1, min(10, int(row["Collectif"]) + mod["Collectif"]))
+        note = round((att + dfn + col) / 3)
+        ph = str(row.get("Photo", "") or "")
+        ph_data_url = _get_photo_data_url(ph, pname, photo_index)
+        built_pool.append({
+            "Nom": pname,
+            "Attaque": att,
+            "Défense": dfn,
+            "Gardien": gk,
+            "Collectif": col,
+            "Note": note,
+            "Photo": ph,
+            "HasPhoto": bool(ph_data_url),
+            "_PhotoDataUrl": ph_data_url,
+        })
+    return built_pool
+
+
 # ==============================================================================
 # ONGLET 1 : COMPOSITION & MATCH
 # ==============================================================================
@@ -919,6 +966,9 @@ with tab_match:
                 st.session_state["wa_last_unmatched"] = unmatched
                 for pname in player_names:
                     st.session_state[f"pchk_{pname}"] = pname in det_p
+                st.session_state["match_validated_pool"] = _build_pool_from_names(
+                    det_p, players_df, states_df, photos_file_index
+                )
                 st.rerun()
         with wa_c2:
             if st.button("➕ Ajouter aux présents", key="btn_add_wa"):
@@ -929,6 +979,10 @@ with tab_match:
                 for pname in det_p:
                     if pname in player_names:
                         st.session_state[f"pchk_{pname}"] = True
+                cur_checked = [p for p in player_names if bool(st.session_state.get(f"pchk_{p}", False))]
+                st.session_state["match_validated_pool"] = _build_pool_from_names(
+                    cur_checked, players_df, states_df, photos_file_index
+                )
                 st.rerun()
         with wa_c3:
             if "wa_last_players" in st.session_state:
@@ -967,55 +1021,40 @@ with tab_match:
                 with grid_cols[idx % 5]:
                     st.checkbox(lbl, key=chk_key)
 
-    selected_players = [pname for pname in player_names if bool(st.session_state.get(f"pchk_{pname}", False))]
+        checked_now = [pname for pname in player_names if bool(st.session_state.get(f"pchk_{pname}", False))]
 
-    state_map = {}
-    if not states_df.empty:
-        for _, r in states_df.iterrows():
-            state_map[r["État / Blessure"]] = {
-                "Attaque": int(r["Modif Attaque"]),
-                "Défense": int(r["Modif Défense"]),
-                "Gardien": int(r["Modif Gardien"]),
-                "Collectif": int(r["Modif Collectif"]),
-            }
+        state_options = ["En forme (0)"] + (states_df["État / Blessure"].tolist() if not states_df.empty else [])
+        if checked_now:
+            with st.expander("🩺 Ajuster l'état / forme des joueurs cochés", expanded=False):
+                cols_st = st.columns(min(3, len(checked_now)))
+                for idx, pname in enumerate(checked_now):
+                    with cols_st[idx % len(cols_st)]:
+                        st.selectbox(
+                            pname,
+                            options=state_options,
+                            index=0,
+                            key=f"pstate_{pname}",
+                        )
 
-    state_options = ["En forme (0)"] + list(state_map.keys())
-    player_states = {}
-    if selected_players:
-        with st.expander("🩺 Ajuster l'état / forme des joueurs sélectionnés", expanded=False):
-            cols_st = st.columns(min(3, len(selected_players)))
-            for idx, pname in enumerate(selected_players):
-                with cols_st[idx % len(cols_st)]:
-                    player_states[pname] = st.selectbox(
-                        pname,
-                        options=state_options,
-                        index=0,
-                        key=f"pstate_{pname}",
-                    )
+        val_c1, val_c2 = st.columns([1.6, 2.4])
+        with val_c1:
+            if st.button(
+                f"✅ Valider la sélection des joueurs ({len(checked_now)})",
+                type="primary",
+                key="btn_validate_players_selection",
+            ):
+                st.session_state["match_validated_pool"] = _build_pool_from_names(
+                    checked_now, players_df, states_df, photos_file_index
+                )
+        with val_c2:
+            validated_pool = st.session_state.get("match_validated_pool", [])
+            validated_names = [p["Nom"] for p in validated_pool]
+            if set(checked_now) != set(validated_names):
+                st.caption("⚠️ Sélection modifiée : clique sur **Valider la sélection des joueurs** pour mettre à jour les cartes.")
+            elif validated_names:
+                st.caption(f"✔️ {len(validated_names)} joueur(s) validé(s) : {', '.join(validated_names)}")
 
-    p_lookup = {r["Nom du Joueur"]: r for _, r in players_df.iterrows()} if not players_df.empty else {}
-    pool = []
-    for pname in selected_players:
-        row = p_lookup.get(pname)
-        if row is None:
-            continue
-        mod = state_map.get(player_states.get(pname, ""), {"Attaque": 0, "Défense": 0, "Gardien": 0, "Collectif": 0})
-        att = max(1, min(10, int(row["Attaque"]) + mod["Attaque"]))
-        dfn = max(1, min(10, int(row["Défense"]) + mod["Défense"]))
-        gk = max(1, min(10, int(row["Gardien"]) + mod["Gardien"]))
-        col = max(1, min(10, int(row["Collectif"]) + mod["Collectif"]))
-        note = round((att + dfn + col) / 3)
-        ph = str(row.get("Photo", "") or "")
-        pool.append({
-            "Nom": pname,
-            "Attaque": att,
-            "Défense": dfn,
-            "Gardien": gk,
-            "Collectif": col,
-            "Note": note,
-            "Photo": ph,
-            "HasPhoto": photo_lookup.get(pname, False),
-        })
+    pool = st.session_state.get("match_validated_pool", [])
 
     st.divider()
     cur_series_match = _render_card_selector_after_selection(
@@ -1036,20 +1075,20 @@ with tab_match:
             key="match_field_choice",
         )
 
-    st.markdown("#### 👀 Aperçu des cartes sélectionnées avant génération du match")
+    st.markdown("#### 👀 Aperçu des cartes validées avant génération du match")
     _render_players_card_preview(
         players_list=pool,
         series_label=cur_series_match,
         card_images_map=card_images_map,
         photo_cfg=match_photo_cfg,
+        photo_index=photos_file_index,
         font_px=int(st.session_state["ui_card_font_px"]),
         cols_per_row=5,
-        photo_sig=photos_sig,
     )
 
     if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", key="btn_balance_teams"):
         if not pool:
-            st.warning("Sélectionne au moins un joueur avant de générer le match.")
+            st.warning("Valide d'abord la sélection des joueurs avant de générer le match.")
         else:
             t1, t2 = _balance_teams(pool)
             st.session_state["team1_comp"] = t1
@@ -1089,24 +1128,26 @@ with tab_match:
             selected_font_file=st.session_state["ui_font_file"],
             card_images_map=card_images_map,
             photo_cfg=match_photo_cfg,
+            photo_index=photos_file_index,
             card_title_px=int(st.session_state["ui_card_font_px"]),
             height_px=640,
             series_label=cur_series_match,
-            photo_sig=photos_sig,
         )
 
     if (t1 or t2) and st.button("💾 Enregistrer ce match dans l'historique", key="btn_save_history"):
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         match_id = f"M_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        t1_clean = [{k: v for k, v in p.items() if not k.startswith("_")} for p in t1]
+        t2_clean = [{k: v for k, v in p.items() if not k.startswith("_")} for p in t2]
         insert_history_match(
             match_id=match_id,
             now_str=now_str,
-            t1_names=", ".join([p["Nom"] for p in t1]),
+            t1_names=", ".join([p["Nom"] for p in t1_clean]),
             t1_stats=s1,
-            t2_names=", ".join([p["Nom"] for p in t2]),
+            t2_names=", ".join([p["Nom"] for p in t2_clean]),
             t2_stats=s2,
-            team1_json=json.dumps(t1, ensure_ascii=False),
-            team2_json=json.dumps(t2, ensure_ascii=False),
+            team1_json=json.dumps(t1_clean, ensure_ascii=False),
+            team2_json=json.dumps(t2_clean, ensure_ascii=False),
         )
         _invalidate_data_caches()
         st.success(f"Match {match_id} enregistré dans l'historique.")
@@ -1343,12 +1384,12 @@ with tab_calib:
                 selected_font_file=st.session_state["ui_font_file"],
                 card_images_map=card_images_map,
                 photo_cfg=_get_card_photo_placement(calib_series, cards_cfg_df),
+                photo_index=photos_file_index,
                 card_title_px=int(st.session_state["ui_card_font_px"]),
                 active_slot=active_slot,
                 show_grid_for_slot=True,
                 height_px=640,
                 series_label=calib_series,
-                photo_sig=photos_sig,
             )
 
             save_c1, save_c2 = st.columns([1, 1])
@@ -1437,13 +1478,13 @@ with tab_history:
             h_selected_row.get("Team1_JSON", ""),
             h_selected_row.get("T1_Joueurs", ""),
             players_df,
-            photo_sig=photos_sig,
+            photo_index=photos_file_index,
         )
         cand_t2 = _normalize_history_team_list(
             h_selected_row.get("Team2_JSON", ""),
             h_selected_row.get("T2_Joueurs", ""),
             players_df,
-            photo_sig=photos_sig,
+            photo_index=photos_file_index,
         )
         cand_all_players = cand_t1 + cand_t2
 
@@ -1470,9 +1511,9 @@ with tab_history:
             series_label=h_series,
             card_images_map=card_images_map,
             photo_cfg=hist_photo_cfg,
+            photo_index=photos_file_index,
             font_px=int(st.session_state["ui_card_font_px"]),
             cols_per_row=5,
-            photo_sig=photos_sig,
         )
 
         def _cb_regen_history_here(m_idx: int, f_key: str, u_series: str):
@@ -1482,9 +1523,13 @@ with tab_history:
             st.session_state["hist_show_rendered_field"] = True
 
         def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], u_series: str):
-            merged_names = {p["Nom"] for p in all_p if p["Nom"] in valid_names}
+            merged_names = [p["Nom"] for p in all_p if p["Nom"] in valid_names]
+            merged_set = set(merged_names)
             for pname in valid_names:
-                st.session_state[f"pchk_{pname}"] = pname in merged_names
+                st.session_state[f"pchk_{pname}"] = pname in merged_set
+            st.session_state["match_validated_pool"] = _build_pool_from_names(
+                merged_names, players_df, states_df, photos_file_index
+            )
             st.session_state["team1_comp"] = t1_list
             st.session_state["team2_comp"] = t2_list
             st.session_state["match_w_gen"] = u_series
@@ -1519,13 +1564,13 @@ with tab_history:
                 h_row.get("Team1_JSON", ""),
                 h_row.get("T1_Joueurs", ""),
                 players_df,
-                photo_sig=photos_sig,
+                photo_index=photos_file_index,
             )
             ht2 = _normalize_history_team_list(
                 h_row.get("Team2_JSON", ""),
                 h_row.get("T2_Joueurs", ""),
                 players_df,
-                photo_sig=photos_sig,
+                photo_index=photos_file_index,
             )
 
             if active_h_field:
@@ -1549,8 +1594,8 @@ with tab_history:
                     selected_font_file=st.session_state["ui_font_file"],
                     card_images_map=card_images_map,
                     photo_cfg=_get_card_photo_placement(active_h_series, cards_cfg_df),
+                    photo_index=photos_file_index,
                     card_title_px=int(st.session_state["ui_card_font_px"]),
                     height_px=640,
                     series_label=active_h_series,
-                    photo_sig=photos_sig,
                 )
