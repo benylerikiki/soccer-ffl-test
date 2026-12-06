@@ -353,50 +353,94 @@ def _repair_and_load_jokers() -> pd.DataFrame:
     return df
 
 
+def _repair_and_load_jokers() -> pd.DataFrame:
+    df = _cached_jokers_df()
+    has_valid_names = (
+        not df.empty
+        and "Nom Joker" in df.columns
+        and df["Nom Joker"].astype(str).str.strip().replace({"nan": "", "None": ""}).ne("").any()
+    )
+    if has_valid_names:
+        return df
+
+    db_file = _find_sqlite_db_path()
+    if os.path.isfile(db_file):
+        try:
+            with sqlite3.connect(db_file) as conn:
+                tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+                for tbl in tables:
+                    if "joker" not in tbl.lower():
+                        continue
+                    raw_df = pd.read_sql_query(f'SELECT * FROM "{tbl}"', conn)
+                    if raw_df.empty:
+                        continue
+                    name_col = None
+                    for c in raw_df.columns:
+                        nc = _normalize_token(str(c))
+                        if any(k in nc for k in ("joker", "nom", "pseudo", "name")):
+                            if raw_df[c].astype(str).str.strip().replace({"nan": "", "None": ""}).ne("").any():
+                                name_col = c
+                                break
+                    if name_col is None:
+                        name_col = raw_df.columns[0]
+                    raw_df["Nom Joker"] = raw_df[name_col].fillna("").astype(str).str.strip()
+                    raw_df = raw_df[raw_df["Nom Joker"] != ""].copy()
+                    if not raw_df.empty:
+                        save_jokers_df(raw_df)
+                        _invalidate_data_caches()
+                        return _cached_jokers_df()
+        except Exception:
+            pass
+
+    return df
+
+
 def _import_jokers_from_local_excel() -> tuple[bool, str]:
     xlsx_files = sorted(glob.glob("*.xlsx"))
-    alias_map = {
-        "nom joker": "Nom Joker",
-        "nom du joker": "Nom Joker",
-        "joker": "Nom Joker",
-        "nom": "Nom Joker",
-        "joueur rattache": "Joueur Rattaché",
-        "rattache": "Joueur Rattaché",
-        "note globale": "Note Globale",
-        "note": "Note Globale",
-        "attaque": "Attaque",
-        "att": "Attaque",
-        "defense": "Défense",
-        "def": "Défense",
-        "gardien": "Gardien",
-        "gk": "Gardien",
-        "collectif": "Collectif",
-        "col": "Collectif",
-        "photo": "Photo",
-    }
+    if not xlsx_files:
+        return False, "Aucun fichier `.xlsx` trouvé à la racine du dépôt."
 
     for fpath in xlsx_files:
+        fname_l = os.path.basename(fpath).lower()
+        if "carte" in fname_l or "config" in fname_l:
+            continue
         try:
             xl = pd.ExcelFile(fpath)
             target_sheets = [s for s in xl.sheet_names if "joker" in s.lower()]
-            if not target_sheets and "joker" in os.path.basename(fpath).lower():
+            if not target_sheets and "joker" in fname_l:
                 target_sheets = [xl.sheet_names[0]]
 
             for sh in target_sheets:
                 raw = xl.parse(sh)
                 if raw.empty:
                     continue
-                renamed = {}
+
+                col_map = {}
                 for c in raw.columns:
-                    norm_c = _normalize_token(str(c)).strip()
-                    if norm_c in alias_map:
-                        renamed[c] = alias_map[norm_c]
-                raw = raw.rename(columns=renamed)
+                    nc = _normalize_token(str(c)).strip()
+                    if any(k in nc for k in ("joker", "nom", "pseudo", "name")) and "rattache" not in nc and "joueur" not in nc:
+                        col_map[c] = "Nom Joker"
+                    elif "rattache" in nc or "joueur" in nc:
+                        col_map[c] = "Joueur Rattaché"
+                    elif "note" in nc:
+                        col_map[c] = "Note Globale"
+                    elif "att" in nc:
+                        col_map[c] = "Attaque"
+                    elif "def" in nc:
+                        col_map[c] = "Défense"
+                    elif "gard" in nc or nc == "gk":
+                        col_map[c] = "Gardien"
+                    elif "col" in nc:
+                        col_map[c] = "Collectif"
+                    elif "photo" in nc or "img" in nc:
+                        col_map[c] = "Photo"
+
+                raw = raw.rename(columns=col_map)
                 if "Nom Joker" not in raw.columns:
-                    continue
+                    raw["Nom Joker"] = raw.iloc[:, 0].fillna("").astype(str).str.strip()
 
                 raw["Nom Joker"] = raw["Nom Joker"].fillna("").astype(str).str.strip()
-                raw = raw[raw["Nom Joker"] != ""].copy()
+                raw = raw[~raw["Nom Joker"].str.lower().isin(["", "nan", "none"])].copy()
                 if raw.empty:
                     continue
 
@@ -428,72 +472,8 @@ def _import_jokers_from_local_excel() -> tuple[bool, str]:
         except Exception:
             continue
 
-    return False, "Aucun fichier Excel contenant une feuille/table Jokers valide trouvé à la racine."
-
-
-def _repair_and_import_cards_config() -> tuple[bool, str]:
-    """Répare le schéma SQLite (cartes_config & generation_config) puis importe database_cartes_config.xlsx."""
-    db_file = _find_sqlite_db_path()
-    _ensure_cards_tables_schema(db_file)
-
-    cfg_candidates = ["database_cartes_config.xlsx"] + [
-        f for f in sorted(glob.glob("*.xlsx")) if "carte" in f.lower() or "config" in f.lower()
-    ]
-    for fpath in cfg_candidates:
-        if not os.path.isfile(fpath):
-            continue
-        try:
-            xl = pd.ExcelFile(fpath)
-            raw = xl.parse(xl.sheet_names[0])
-            if raw.empty:
-                continue
-
-            col_rename = {}
-            for c in raw.columns:
-                nc = _normalize_token(str(c)).strip()
-                if nc in ("generation", "carte", "serie", "card"):
-                    col_rename[c] = "Génération"
-                elif "taille" in nc or "size" in nc:
-                    col_rename[c] = "Taille (%)"
-                elif "pos x" in nc or nc == "x":
-                    col_rename[c] = "Pos_X (%)"
-                elif "pos y" in nc or nc == "y":
-                    col_rename[c] = "Pos_Y (%)"
-            raw = raw.rename(columns=col_rename)
-
-            if "Génération" not in raw.columns:
-                raw["Génération"] = raw.iloc[:, 0].astype(str)
-            if "Taille (%)" not in raw.columns:
-                raw["Taille (%)"] = float(DEFAULT_PHOTO_SIZE_PCT)
-            if "Pos_X (%)" not in raw.columns:
-                raw["Pos_X (%)"] = float(DEFAULT_PHOTO_X_PCT)
-            if "Pos_Y (%)" not in raw.columns:
-                raw["Pos_Y (%)"] = float(DEFAULT_PHOTO_Y_PCT)
-
-            raw["Génération"] = raw["Génération"].fillna("").astype(str).str.strip()
-            raw = raw[raw["Génération"] != ""].copy()
-
-            cards_df = pd.DataFrame({
-                "Carte": raw["Génération"],
-                "Génération": raw["Génération"],
-                "Taille (%)": pd.to_numeric(raw["Taille (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_SIZE_PCT)),
-                "Pos_X (%)": pd.to_numeric(raw["Pos_X (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_X_PCT)),
-                "Pos_Y (%)": pd.to_numeric(raw["Pos_Y (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_Y_PCT)),
-            })
-
-            with sqlite3.connect(db_file) as conn:
-                cards_df.to_sql("cartes_config", conn, if_exists="replace", index=False)
-                cards_df[["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]].to_sql(
-                    "generation_config", conn, if_exists="replace", index=False
-                )
-
-            _invalidate_data_caches()
-            return True, f"Configuration des cartes importée depuis `{fpath}` ({len(cards_df)} ligne(s))."
-        except Exception as exc:
-            return False, f"Erreur lors de l'import de `{fpath}` : {exc}"
-
-    return False, "Fichier `database_cartes_config.xlsx` introuvable à la racine du dépôt."
-
+    found_info = ", ".join([f"{os.path.basename(f)} ({pd.ExcelFile(f).sheet_names})" for f in xlsx_files])
+    return False, f"Aucune feuille Joker trouvée. Fichiers/feuilles détectés : {found_info}"
 
 def _dir_signature(folders: list[str]) -> tuple:
     sig = []
