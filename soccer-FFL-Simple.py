@@ -42,6 +42,7 @@ from db_sync import (
 DB_PATH = "soccer_ffl.db"
 FIELDS_DIR = "terrains"
 FONTS_DIR = "fonts"
+DRAG_COMP_DIR = "drag_calib"
 PHOTOS_DIRS = ["photo_joueur", "photos", "images", "joueurs", "."]
 CARD_DIRS = ["carte_fut", "cards_fut", "."]
 DEFAULT_FONT_FILENAME = "Dusha-FIFA WorldCup 2018.ttf"
@@ -49,7 +50,7 @@ DEFAULT_FONT_FILENAME = "Dusha-FIFA WorldCup 2018.ttf"
 DEFAULT_NAME_SIZE_PX = 18.0
 DEFAULT_NAME_X_PCT = 50.0
 DEFAULT_NAME_Y_PCT = 84.0
-DEFAULT_PITCH_CARD_SIZE_PCT = 9.0  # Réduit de 33% par rapport à 13.5%
+DEFAULT_PITCH_CARD_SIZE_PCT = 9.0
 
 INTRO_CANDIDATES = [
     "Intro.jpeg",
@@ -62,6 +63,7 @@ INTRO_CANDIDATES = [
 
 os.makedirs(FIELDS_DIR, exist_ok=True)
 os.makedirs(FONTS_DIR, exist_ok=True)
+os.makedirs(DRAG_COMP_DIR, exist_ok=True)
 
 DEFAULT_SLOTS = [
     ("T1_1", "Équipe 1 — Poste 1", 12.0, 22.0, 1.0),
@@ -87,6 +89,233 @@ st.set_page_config(
 init_database()
 
 
+# ==============================================================================
+# COMPOSANT BIDIRECTIONNEL SOURIS + TACTILE MOBILE (POINTER EVENTS)
+# ==============================================================================
+_DRAG_COMPONENT_HTML = """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  * { box-sizing: border-box; }
+  #stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    margin: 0 auto;
+    overflow: hidden;
+    touch-action: none;
+  }
+  .draggable-item {
+    cursor: grab;
+    touch-action: none;
+  }
+  .draggable-item.dragging {
+    cursor: grabbing;
+    z-index: 99 !important;
+    filter: drop-shadow(0 0 8px rgba(0, 240, 255, 0.95));
+  }
+  .crosshair-h {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: rgba(0, 240, 255, 0.75);
+    pointer-events: none;
+    z-index: 80;
+    display: none;
+  }
+  .crosshair-v {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: rgba(0, 240, 255, 0.75);
+    pointer-events: none;
+    z-index: 80;
+    display: none;
+  }
+  .coord-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    background: rgba(15, 23, 42, 0.86);
+    color: #00f0ff;
+    border: 1px solid rgba(0, 240, 255, 0.55);
+    border-radius: 8px;
+    padding: 4px 9px;
+    font-size: 12px;
+    font-family: monospace;
+    z-index: 100;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script>
+  function sendToStreamlit(type, data) {
+    window.parent.postMessage(Object.assign({
+      isStreamlitMessage: true,
+      type: type
+    }, data), "*");
+  }
+
+  let dragCounter = 0;
+
+  function renderStage(args) {
+    const stage = document.getElementById("stage");
+    const h = args.height || 400;
+    stage.style.height = h + "px";
+    if (args.max_width) {
+      stage.style.maxWidth = args.max_width;
+    } else {
+      stage.style.maxWidth = "100%";
+    }
+    if (args.aspect_ratio) {
+      stage.style.aspectRatio = args.aspect_ratio;
+    } else {
+      stage.style.aspectRatio = "auto";
+    }
+
+    stage.innerHTML = (args.html || "") +
+      "<div id='ch-h' class='crosshair-h'></div>" +
+      "<div id='ch-v' class='crosshair-v'></div>" +
+      "<div id='coord-badge' class='coord-badge'>" + (args.badge_text || "Glisse à la souris ou au doigt") + "</div>";
+
+    const chH = document.getElementById("ch-h");
+    const chV = document.getElementById("ch-v");
+    const badge = document.getElementById("coord-badge");
+    const items = stage.querySelectorAll("[data-drag-id]");
+
+    items.forEach((el) => {
+      el.classList.add("draggable-item");
+      let activePointerId = null;
+      let startClientX = 0;
+      let startClientY = 0;
+      let origXPct = parseFloat(el.dataset.x || "50");
+      let origYPct = parseFloat(el.dataset.y || "50");
+      let curXPct = origXPct;
+      let curYPct = origYPct;
+
+      el.addEventListener("pointerdown", (e) => {
+        if (activePointerId !== null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activePointerId = e.pointerId;
+        el.setPointerCapture(e.pointerId);
+        el.classList.add("dragging");
+
+        startClientX = e.clientX;
+        startClientY = e.clientY;
+        origXPct = parseFloat(el.dataset.x || "50");
+        origYPct = parseFloat(el.dataset.y || "50");
+        curXPct = origXPct;
+        curYPct = origYPct;
+
+        chH.style.display = "block";
+        chV.style.display = "block";
+        chH.style.top = curYPct + "%";
+        chV.style.left = curXPct + "%";
+        badge.textContent = (el.dataset.label || el.dataset.dragId) + " : X=" + curXPct.toFixed(1) + "% | Y=" + curYPct.toFixed(1) + "%";
+      });
+
+      el.addEventListener("pointermove", (e) => {
+        if (e.pointerId !== activePointerId) return;
+        e.preventDefault();
+        const rect = stage.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+
+        const dxPct = ((e.clientX - startClientX) / rect.width) * 100.0;
+        const dyPct = ((e.clientY - startClientY) / rect.height) * 100.0;
+
+        const minX = parseFloat(el.dataset.minX || "0");
+        const maxX = parseFloat(el.dataset.maxX || "100");
+        const minY = parseFloat(el.dataset.minY || "0");
+        const maxY = parseFloat(el.dataset.maxY || "100");
+
+        curXPct = Math.max(minX, Math.min(maxX, Math.round((origXPct + dxPct) * 2) / 2));
+        curYPct = Math.max(minY, Math.min(maxY, Math.round((origYPct + dyPct) * 2) / 2));
+
+        el.style.left = curXPct + "%";
+        el.style.top = curYPct + "%";
+        chH.style.top = curYPct + "%";
+        chV.style.left = curXPct + "%";
+        badge.textContent = (el.dataset.label || el.dataset.dragId) + " : X=" + curXPct.toFixed(1) + "% | Y=" + curYPct.toFixed(1) + "%";
+      });
+
+      function finishDrag(e) {
+        if (e.pointerId !== activePointerId) return;
+        try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+        activePointerId = null;
+        el.classList.remove("dragging");
+        chH.style.display = "none";
+        chV.style.display = "none";
+
+        el.dataset.x = String(curXPct);
+        el.dataset.y = String(curYPct);
+        dragCounter += 1;
+
+        sendToStreamlit("streamlit:setComponentValue", {
+          value: {
+            id: el.dataset.dragId,
+            x: curXPct,
+            y: curYPct,
+            seq: dragCounter
+          }
+        });
+      }
+
+      el.addEventListener("pointerup", finishDrag);
+      el.addEventListener("pointercancel", finishDrag);
+    });
+
+    sendToStreamlit("streamlit:setFrameHeight", { height: h + 4 });
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "streamlit:render") {
+      renderStage(event.data.args || {});
+    }
+  });
+
+  sendToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+  sendToStreamlit("streamlit:setFrameHeight", { height: 420 });
+</script>
+</body>
+</html>
+"""
+
+
+def _get_drag_stage_component():
+    index_path = os.path.join(DRAG_COMP_DIR, "index.html")
+    write_needed = True
+    if os.path.isfile(index_path):
+        try:
+            with open(index_path, "r", encoding="utf-8") as f:
+                if f.read() == _DRAG_COMPONENT_HTML:
+                    write_needed = False
+        except Exception:
+            write_needed = True
+    if write_needed:
+        with open(index_path, "w", encoding="utf-8") as f:
+            f.write(_DRAG_COMPONENT_HTML)
+    return components.declare_component("ffl_drag_stage", path=DRAG_COMP_DIR)
+
+
+_drag_stage_widget = _get_drag_stage_component()
+
+
 def _find_sqlite_db_path() -> str:
     if os.path.isfile(DB_PATH):
         return DB_PATH
@@ -95,7 +324,6 @@ def _find_sqlite_db_path() -> str:
 
 
 def _ensure_cards_tables_schema(db_file: str):
-    """Garantit que cartes_config et generation_config possèdent toutes les colonnes photo + nom joueur."""
     expected_cols = {
         "Carte": ("TEXT", None),
         "Génération": ("TEXT", None),
@@ -129,7 +357,6 @@ def _ensure_cards_tables_schema(db_file: str):
 
 
 def _ensure_jokers_table_schema(db_file: str):
-    """Garantit que la table SQLite jokers possède toutes les colonnes attendues par db_sync.py."""
     expected_cols = {
         "Nom Joker": "TEXT",
         "Joueur Rattaché": "TEXT",
@@ -516,7 +743,6 @@ def _import_jokers_from_local_excel() -> tuple[bool, str]:
 
 
 def _persist_cards_config_full(df_to_save: pd.DataFrame):
-    """Enregistre la configuration complète (Photo + Nom joueur) dans SQLite."""
     db_file = _find_sqlite_db_path()
     _ensure_cards_tables_schema(db_file)
 
@@ -562,7 +788,6 @@ def _persist_cards_config_full(df_to_save: pd.DataFrame):
 
 
 def _repair_and_import_cards_config() -> tuple[bool, str]:
-    """Répare le schéma SQLite (cartes_config & generation_config) puis importe database_cartes_config.xlsx."""
     db_file = _find_sqlite_db_path()
     _ensure_cards_tables_schema(db_file)
 
@@ -777,7 +1002,6 @@ def _scan_card_images(_sig: tuple = ()) -> dict[str, str]:
 def _resolve_card_bg_src(series_label: str, card_images_map: dict[str, str], is_joker: bool = False) -> str:
     s = str(series_label or "card").strip().lower()
 
-    # Dans la génération classique ("card"), un joker utilise card_yellow.png
     if is_joker and s == "card":
         for jk_cand in ("card_yellow", "card_yellow.png"):
             if jk_cand in card_images_map:
@@ -1057,6 +1281,7 @@ def _build_raw_card_html(
     photo_index: dict[str, str],
     font_px: int = 12,
     extra_style: str = "",
+    interactive_drag: bool = False,
 ) -> str:
     nom_raw = str(player_data.get("Nom", "")).strip()
     is_joker = bool(player_data.get("IsJoker", False)) or nom_raw.lower().startswith("joker")
@@ -1072,7 +1297,6 @@ def _build_raw_card_html(
     p_y = float(photo_cfg.get("y_pct", DEFAULT_PHOTO_Y_PCT))
 
     cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
-    # Ajustement proportionnel à la réduction de 33% de largeur des cartes
     scale_factor = (float(font_px) / 12.0) * 0.72 if font_px else 0.72
     name_px = max(7, int(round(cfg_name_px * scale_factor)))
     name_x = float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))
@@ -1085,18 +1309,35 @@ def _build_raw_card_html(
         else ""
     )
 
+    if interactive_drag:
+        photo_drag_attrs = (
+            f"data-drag-id='photo' data-label='Photo' data-x='{p_x}' data-y='{p_y}' "
+            "data-min-x='10' data-max-x='90' data-min-y='10' data-max-y='80'"
+        )
+        photo_ptr_style = "pointer-events:auto;outline:1px dashed rgba(0,240,255,0.65);border-radius:6px;"
+        name_drag_attrs = (
+            f"data-drag-id='name' data-label='Nom' data-x='{name_x}' data-y='{name_y}' "
+            "data-min-x='10' data-max-x='90' data-min-y='50' data-max-y='98'"
+        )
+        name_ptr_style = "pointer-events:auto;outline:1px dashed rgba(255,215,0,0.75);border-radius:4px;padding:2px 4px;"
+    else:
+        photo_drag_attrs = ""
+        photo_ptr_style = "pointer-events:none;"
+        name_drag_attrs = ""
+        name_ptr_style = "pointer-events:none;"
+
     photo_html = (
-        f"<img src='{photo_src}' alt='{nom_raw}' "
+        f"<img {photo_drag_attrs} src='{photo_src}' alt='{nom_raw}' "
         f"style='position:absolute;left:{p_x}%;top:{p_y}%;width:{p_size}%;height:auto;"
-        "max-height:60%;object-fit:contain;transform:translate(-50%,-50%);z-index:2;pointer-events:none;' />"
+        f"max-height:60%;object-fit:contain;transform:translate(-50%,-50%);z-index:2;{photo_ptr_style}' />"
         if photo_src
         else ""
     )
 
     name_html = (
-        f"<div class='ffl-raw-card-name' style='position:absolute;left:{name_x}%;top:{name_y}%;transform:translate(-50%,-50%);"
+        f"<div {name_drag_attrs} class='ffl-raw-card-name' style='position:absolute;left:{name_x}%;top:{name_y}%;transform:translate(-50%,-50%);"
         f"width:92%;text-align:center;z-index:3;font-weight:800;font-size:{name_px}px;line-height:1.1;"
-        f"color:#ffffff;text-shadow:0 2px 4px rgba(0,0,0,0.95);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;'>"
+        f"color:#ffffff;text-shadow:0 2px 4px rgba(0,0,0,0.95);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;{name_ptr_style}'>"
         f"{nom_raw}</div>"
     )
 
@@ -1187,6 +1428,8 @@ def _render_field_composition(
     show_grid_for_slot: bool = False,
     height_px: int = 640,
     series_label: str = "card",
+    interactive_drag: bool = False,
+    widget_key: str = "field_drag_comp",
 ):
     info = cat_map.get(field_key, {})
     title = info.get("display_name") or os.path.splitext(field_key)[0]
@@ -1204,7 +1447,7 @@ def _render_field_composition(
         assignments[slot_id] = team2[idx] if idx < len(team2) else {"Nom": f"E2-{idx + 1}", "Note": "", "Photo": ""}
 
     overlay_parts = []
-    for slot_id, _, def_x, def_y, def_scale in DEFAULT_SLOTS:
+    for slot_id, slot_lbl, def_x, def_y, def_scale in DEFAULT_SLOTS:
         p_data = assignments[slot_id]
         p_cfg = pos_dict.get(slot_id, {})
         x = float(p_cfg.get("x", def_x))
@@ -1225,8 +1468,17 @@ def _render_field_composition(
             extra_style="width:100%;height:100%;",
         )
 
+        drag_attrs = (
+            f"data-drag-id='{slot_id}' data-label='{slot_lbl}' data-x='{x}' data-y='{y}' "
+            "data-min-x='0' data-max-x='100' data-min-y='0' data-max-y='100'"
+            if interactive_drag
+            else ""
+        )
+        ptr_css = "pointer-events:auto;" if interactive_drag else "pointer-events:none;"
+
         overlay_parts.append(
-            f"<div class='slot-wrapper' style='left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;z-index:{z_idx};{active_outline}'>"
+            f"<div {drag_attrs} class='slot-wrapper' style='position:absolute;transform:translate(-50%,-50%);"
+            f"left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;z-index:{z_idx};{active_outline}{ptr_css}'>"
             f"{card_inner}"
             f"</div>"
         )
@@ -1248,6 +1500,20 @@ def _render_field_composition(
             f"color:rgba(255,255,255,0.55);font-size:14px;z-index:1;'>Aucun visuel pour « {title} »</div>"
         )
 
+    if interactive_drag:
+        inner_html = (
+            f"<style>{faces_css} * {{ font-family:'{active_family}', sans-serif; }}</style>"
+            f"{img_tag}{''.join(overlay_parts)}"
+        )
+        return _drag_stage_widget(
+            html=inner_html,
+            height=height_px,
+            max_width="1280px",
+            badge_text="Glisse une carte à la souris ou au doigt",
+            key=widget_key,
+            default=None,
+        )
+
     full_html = (
         "<!DOCTYPE html><html><head><style>"
         f"{faces_css}"
@@ -1261,6 +1527,7 @@ def _render_field_composition(
         "</body></html>"
     )
     components.html(full_html, height=height_px, scrolling=False)
+    return None
 
 
 def _normalize_history_team_list(
@@ -1466,7 +1733,6 @@ def _generate_standard_pitch_match_png(
         (0.590, 0.715),
     ]
 
-    # Largeur réduite de 33% (176 -> 118 px) avec conservation exacte des proportions (118 x 162)
     card_w, card_h = 118, 162
     p_size_pct = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
     p_x_pct = float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))
@@ -2342,7 +2608,7 @@ with tab_states:
         st.rerun()
 
 # ==============================================================================
-# ONGLET 5 : CALIBRAGE, CARTES & POLICE
+# ONGLET 5 : CALIBRAGE, CARTES & POLICE (SOURIS + TACTILE MOBILE + RÉGLETTES)
 # ==============================================================================
 with tab_calib:
     st.subheader("📐 Calibrage Terrains, Cartes & Police")
@@ -2354,7 +2620,10 @@ with tab_calib:
     ])
 
     with sub_t1:
-        st.caption("Upload direct en BDD, renommage à chaud sans toucher au nom du fichier, et aperçu grand format.")
+        st.caption(
+            "👆 **Déplacement direct à la souris ou au doigt** sur les 10 cartes du terrain, "
+            "synchronisé en temps réel avec les réglettes horizontales."
+        )
 
         with st.expander("📤 Ajouter un terrain dans la BDD", expanded=False):
             up_c1, up_c2 = st.columns([2, 2])
@@ -2428,17 +2697,23 @@ with tab_calib:
                 except Exception:
                     saved_map = {}
 
-            pos_dict = {}
-            for slot_id, _, dx, dy, ds in DEFAULT_SLOTS:
-                item = saved_map.get(slot_id, {})
-                pos_dict[slot_id] = {
-                    "x": float(item.get("x", dx)),
-                    "y": float(item.get("y", dy)),
-                    "scale": float(item.get("scale", ds)),
-                }
+            # État mémoire des 10 postes pour synchroniser glisser-déposer et réglettes
+            mem_slots_key = f"calib_mem_slots_{selected_key}"
+            if mem_slots_key not in st.session_state:
+                init_dict = {}
+                for slot_id, _, dx, dy, ds in DEFAULT_SLOTS:
+                    item = saved_map.get(slot_id, {})
+                    init_dict[slot_id] = {
+                        "x": float(item.get("x", dx)),
+                        "y": float(item.get("y", dy)),
+                        "scale": float(item.get("scale", ds)),
+                    }
+                st.session_state[mem_slots_key] = init_dict
+
+            pos_dict = st.session_state[mem_slots_key]
 
             active_title = edited_field_name.strip() or cur_name
-            st.markdown(f"### Aperçu temps réel — **{active_title}**")
+            st.markdown(f"### Aperçu interactif — **{active_title}**")
 
             card_size_pct = st.slider(
                 "Taille de base des cartes (% largeur terrain) :",
@@ -2461,26 +2736,45 @@ with tab_calib:
                 if st.button("🎯 Appliquer l'échelle 3D selon la position Y", key=f"btn_apply_3d_{selected_key}"):
                     for slot_id in pos_dict:
                         y_norm = max(0.0, min(1.0, pos_dict[slot_id]["y"] / 100.0))
-                        pos_dict[slot_id]["scale"] = round(0.85 + (y_norm - 0.5) * 2.0 * persp_intensity, 2)
+                        new_sc = round(0.85 + (y_norm - 0.5) * 2.0 * persp_intensity, 2)
+                        pos_dict[slot_id]["scale"] = new_sc
+                        st.session_state[f"calib_sc_{selected_key}_{slot_id}"] = new_sc
+                    st.session_state[mem_slots_key] = pos_dict
                     save_field_position(selected_key, card_size_pct, pos_dict)
                     _invalidate_data_caches()
                     st.rerun()
 
             slot_label_map = {s[0]: s[1] for s in DEFAULT_SLOTS}
+            slot_ids_list = [s[0] for s in DEFAULT_SLOTS]
+            active_slot_key = f"calib_active_slot_{selected_key}"
+            if active_slot_key not in st.session_state:
+                st.session_state[active_slot_key] = slot_ids_list[0]
+
+            cur_slot = st.session_state[active_slot_key]
+            x_key = f"calib_x_{selected_key}_{cur_slot}"
+            y_key = f"calib_y_{selected_key}_{cur_slot}"
+            sc_key = f"calib_sc_{selected_key}_{cur_slot}"
+
+            if x_key not in st.session_state:
+                st.session_state[x_key] = float(pos_dict[cur_slot]["x"])
+            if y_key not in st.session_state:
+                st.session_state[y_key] = float(pos_dict[cur_slot]["y"])
+            if sc_key not in st.session_state:
+                st.session_state[sc_key] = float(pos_dict[cur_slot]["scale"])
+
             s_c1, s_c2, s_c3, s_c4 = st.columns([2, 1, 1, 1])
             with s_c1:
                 active_slot = st.selectbox(
                     "Poste à ajuster :",
-                    options=[s[0] for s in DEFAULT_SLOTS],
+                    options=slot_ids_list,
                     format_func=lambda sid: slot_label_map[sid],
-                    key=f"calib_active_slot_{selected_key}",
+                    key=active_slot_key,
                 )
             with s_c2:
                 val_x = st.slider(
                     "Pos X (%)",
                     min_value=0.0,
                     max_value=100.0,
-                    value=float(pos_dict[active_slot]["x"]),
                     step=0.5,
                     key=f"calib_x_{selected_key}_{active_slot}",
                 )
@@ -2489,7 +2783,6 @@ with tab_calib:
                     "Pos Y (%)",
                     min_value=0.0,
                     max_value=100.0,
-                    value=float(pos_dict[active_slot]["y"]),
                     step=0.5,
                     key=f"calib_y_{selected_key}_{active_slot}",
                 )
@@ -2498,17 +2791,17 @@ with tab_calib:
                     "Échelle 3D",
                     min_value=0.5,
                     max_value=1.6,
-                    value=float(pos_dict[active_slot]["scale"]),
                     step=0.02,
                     key=f"calib_sc_{selected_key}_{active_slot}",
                 )
 
-            pos_dict[active_slot]["x"] = val_x
-            pos_dict[active_slot]["y"] = val_y
-            pos_dict[active_slot]["scale"] = val_sc
+            pos_dict[active_slot]["x"] = float(val_x)
+            pos_dict[active_slot]["y"] = float(val_y)
+            pos_dict[active_slot]["scale"] = float(val_sc)
+            st.session_state[mem_slots_key] = pos_dict
 
             calib_series = st.session_state.get("match_w_gen", "card")
-            _render_field_composition(
+            drag_field_res = _render_field_composition(
                 field_key=selected_key,
                 cat_map=catalog_map,
                 team1=[],
@@ -2525,7 +2818,25 @@ with tab_calib:
                 show_grid_for_slot=True,
                 height_px=640,
                 series_label=calib_series,
+                interactive_drag=True,
+                widget_key=f"drag_field_stage_{selected_key}",
             )
+
+            if isinstance(drag_field_res, dict) and drag_field_res.get("id") in pos_dict:
+                drag_seq_key = f"last_field_drag_seq_{selected_key}"
+                new_seq = drag_field_res.get("seq")
+                if st.session_state.get(drag_seq_key) != new_seq:
+                    st.session_state[drag_seq_key] = new_seq
+                    moved_slot = str(drag_field_res["id"])
+                    new_x = float(drag_field_res["x"])
+                    new_y = float(drag_field_res["y"])
+                    pos_dict[moved_slot]["x"] = new_x
+                    pos_dict[moved_slot]["y"] = new_y
+                    st.session_state[mem_slots_key] = pos_dict
+                    st.session_state[active_slot_key] = moved_slot
+                    st.session_state[f"calib_x_{selected_key}_{moved_slot}"] = new_x
+                    st.session_state[f"calib_y_{selected_key}_{moved_slot}"] = new_y
+                    st.rerun()
 
             save_c1, save_c2 = st.columns([1, 1])
             with save_c1:
@@ -2536,14 +2847,19 @@ with tab_calib:
             with save_c2:
                 if st.button("↩️ Réinitialiser ce terrain", key=f"btn_reset_fpos_{selected_key}"):
                     delete_field_position(selected_key)
+                    st.session_state.pop(mem_slots_key, None)
+                    for sid, _, _, _, _ in DEFAULT_SLOTS:
+                        st.session_state.pop(f"calib_x_{selected_key}_{sid}", None)
+                        st.session_state.pop(f"calib_y_{selected_key}_{sid}", None)
+                        st.session_state.pop(f"calib_sc_{selected_key}_{sid}", None)
                     _invalidate_data_caches()
                     st.info("Positions réinitialisées.")
                     st.rerun()
 
     with sub_t2:
         st.caption(
-            "Calibre visuellement la **photo** et le **nom du joueur** (en utilisant automatiquement le nom le plus long de la BDD) "
-            "pour une carte en particulier ou pour toutes les générations."
+            "👆 **Déplacement direct à la souris ou au doigt** sur la photo du joueur et sur son nom dans l'aperçu de carte, "
+            "synchronisé avec les réglettes horizontales."
         )
 
         all_registered_names = [n.strip() for n in (player_names + joker_names) if str(n).strip()]
@@ -2576,7 +2892,27 @@ with tab_calib:
         preview_display_name = custom_override_name.strip() or selected_sample_name
         cur_gen_cfg = _get_card_photo_placement(calib_target_gen, cards_cfg_df)
 
-        vis_col, ctrl_col = st.columns([1.15, 1.85])
+        k_ph_size = f"cfg_ph_size_{calib_target_gen}"
+        k_ph_x = f"cfg_ph_x_{calib_target_gen}"
+        k_ph_y = f"cfg_ph_y_{calib_target_gen}"
+        k_nm_size = f"cfg_nm_size_{calib_target_gen}"
+        k_nm_x = f"cfg_nm_x_{calib_target_gen}"
+        k_nm_y = f"cfg_nm_y_{calib_target_gen}"
+
+        if k_ph_size not in st.session_state:
+            st.session_state[k_ph_size] = float(max(30.0, min(110.0, cur_gen_cfg["size_pct"])))
+        if k_ph_x not in st.session_state:
+            st.session_state[k_ph_x] = float(max(10.0, min(90.0, cur_gen_cfg["x_pct"])))
+        if k_ph_y not in st.session_state:
+            st.session_state[k_ph_y] = float(max(10.0, min(80.0, cur_gen_cfg["y_pct"])))
+        if k_nm_size not in st.session_state:
+            st.session_state[k_nm_size] = float(max(8.0, min(36.0, cur_gen_cfg["name_size_px"])))
+        if k_nm_x not in st.session_state:
+            st.session_state[k_nm_x] = float(max(10.0, min(90.0, cur_gen_cfg["name_x_pct"])))
+        if k_nm_y not in st.session_state:
+            st.session_state[k_nm_y] = float(max(50.0, min(98.0, cur_gen_cfg["name_y_pct"])))
+
+        vis_col, ctrl_col = st.columns([1.2, 1.8])
         with ctrl_col:
             st.markdown("##### 🖼️ Réglage Photo joueur")
             ph_c1, ph_c2, ph_c3 = st.columns(3)
@@ -2585,27 +2921,24 @@ with tab_calib:
                     "Taille photo (%)",
                     min_value=30.0,
                     max_value=110.0,
-                    value=float(max(30.0, min(110.0, cur_gen_cfg["size_pct"]))),
                     step=1.0,
-                    key=f"cfg_ph_size_{calib_target_gen}",
+                    key=k_ph_size,
                 )
             with ph_c2:
                 cfg_ph_x = st.slider(
                     "Photo Pos X (%)",
                     min_value=10.0,
                     max_value=90.0,
-                    value=float(max(10.0, min(90.0, cur_gen_cfg["x_pct"]))),
                     step=0.5,
-                    key=f"cfg_ph_x_{calib_target_gen}",
+                    key=k_ph_x,
                 )
             with ph_c3:
                 cfg_ph_y = st.slider(
                     "Photo Pos Y (%)",
                     min_value=10.0,
                     max_value=80.0,
-                    value=float(max(10.0, min(80.0, cur_gen_cfg["y_pct"]))),
                     step=0.5,
-                    key=f"cfg_ph_y_{calib_target_gen}",
+                    key=k_ph_y,
                 )
 
             st.markdown("##### ✍️ Réglage Texte (Nom du joueur / joker)")
@@ -2615,27 +2948,24 @@ with tab_calib:
                     "Taille nom (px)",
                     min_value=8.0,
                     max_value=36.0,
-                    value=float(max(8.0, min(36.0, cur_gen_cfg["name_size_px"]))),
                     step=0.5,
-                    key=f"cfg_nm_size_{calib_target_gen}",
+                    key=k_nm_size,
                 )
             with nm_c2:
                 cfg_nm_x = st.slider(
                     "Nom Pos X (%)",
                     min_value=10.0,
                     max_value=90.0,
-                    value=float(max(10.0, min(90.0, cur_gen_cfg["name_x_pct"]))),
                     step=0.5,
-                    key=f"cfg_nm_x_{calib_target_gen}",
+                    key=k_nm_x,
                 )
             with nm_c3:
                 cfg_nm_y = st.slider(
                     "Nom Pos Y (%)",
                     min_value=50.0,
                     max_value=98.0,
-                    value=float(max(50.0, min(98.0, cur_gen_cfg["name_y_pct"]))),
                     step=0.5,
-                    key=f"cfg_nm_y_{calib_target_gen}",
+                    key=k_nm_y,
                 )
 
             live_cfg = {
@@ -2718,22 +3048,53 @@ with tab_calib:
                     st.rerun()
 
         with vis_col:
-            st.markdown(f"##### Aperçu direct (`{calib_target_gen}`)")
+            st.markdown(f"##### Aperçu interactif (`{calib_target_gen}`)")
+            sample_photo_url = _get_photo_data_url("", preview_display_name, photos_file_index)
+            if not sample_photo_url and photos_file_index:
+                first_photo_path = next(iter(photos_file_index.values()))
+                sample_photo_url = _get_photo_data_url(first_photo_path, "", photos_file_index)
+
             sample_player_obj = {
                 "Nom": preview_display_name,
                 "Photo": "",
-                "_PhotoDataUrl": _get_photo_data_url("", preview_display_name, photos_file_index),
+                "_PhotoDataUrl": sample_photo_url,
             }
-            preview_card_html = _build_raw_card_html(
-                player_data=sample_player_obj,
-                series_label=calib_target_gen,
-                card_images_map=card_images_map,
-                photo_cfg=live_cfg,
-                photo_index=photos_file_index,
-                font_px=int(st.session_state["ui_card_font_px"]),
-                extra_style="max-width:165px;margin:0 auto;",
+            faces_css, active_family = _get_font_face_css(fonts_catalog, st.session_state["ui_font_file"])
+            preview_card_html = (
+                f"<style>{faces_css} * {{ font-family:'{active_family}', sans-serif; }}</style>"
+                + _build_raw_card_html(
+                    player_data=sample_player_obj,
+                    series_label=calib_target_gen,
+                    card_images_map=card_images_map,
+                    photo_cfg=live_cfg,
+                    photo_index=photos_file_index,
+                    font_px=int(st.session_state["ui_card_font_px"]),
+                    extra_style="width:100%;height:100%;",
+                    interactive_drag=True,
+                )
             )
-            st.markdown(preview_card_html, unsafe_allow_html=True)
+            drag_card_res = _drag_stage_widget(
+                html=preview_card_html,
+                height=380,
+                max_width="285px",
+                aspect_ratio="3 / 4",
+                badge_text="Glisse la photo ou le nom",
+                key=f"drag_card_stage_{calib_target_gen}",
+                default=None,
+            )
+
+            if isinstance(drag_card_res, dict) and drag_card_res.get("id") in ("photo", "name"):
+                card_seq_key = f"last_card_drag_seq_{calib_target_gen}"
+                new_seq = drag_card_res.get("seq")
+                if st.session_state.get(card_seq_key) != new_seq:
+                    st.session_state[card_seq_key] = new_seq
+                    if drag_card_res["id"] == "photo":
+                        st.session_state[k_ph_x] = float(drag_card_res["x"])
+                        st.session_state[k_ph_y] = float(drag_card_res["y"])
+                    elif drag_card_res["id"] == "name":
+                        st.session_state[k_nm_x] = float(drag_card_res["x"])
+                        st.session_state[k_nm_y] = float(drag_card_res["y"])
+                    st.rerun()
 
         st.divider()
         if st.button("📥 Importer depuis database_cartes_config.xlsx", key="btn_imp_gen_excel"):
