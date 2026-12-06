@@ -1251,7 +1251,7 @@ def _normalize_history_team_list(
 
 
 # ==============================================================================
-# RENDU PNG STANDARD & POP-UP DE CONVOCATION
+# RENDU PNG STANDARD & POP-UPS (CONVOCATION / AJOUT JOUEUR / AJOUT JOKER)
 # ==============================================================================
 def _load_pil_font(font_filename: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = [
@@ -1521,6 +1521,138 @@ def _show_convocation_popup(
     st.text_area("Texte prêt à copier pour WhatsApp :", value=whatsapp_txt, height=175, key="popup_wa_copy_txt")
 
 
+@st.dialog("➕ Ajouter un nouveau joueur", width="medium")
+def _show_add_player_popup():
+    with st.form("form_add_new_player", clear_on_submit=True):
+        p_nom = st.text_input("Nom du joueur *", placeholder="Ex: Kévin M")
+        p_surnoms = st.text_input("Surnoms / alias WhatsApp", placeholder="Ex: Kev, Kévinou")
+
+        c1, c2 = st.columns(2)
+        with c1:
+            p_att = st.slider("Attaque", 1, 10, 6)
+            p_gk = st.slider("Gardien", 1, 10, 3)
+        with c2:
+            p_def = st.slider("Défense", 1, 10, 6)
+            p_col = st.slider("Collectif", 1, 10, 6)
+
+        p_photo_file = st.file_uploader(
+            "Photo détourée (optionnel, enregistrée dans photo_joueur/)",
+            type=["png", "jpg", "jpeg", "webp"],
+        )
+        auto_check_match = st.checkbox("Cocher ce joueur pour le match en cours", value=True)
+
+        submitted = st.form_submit_button("✅ Enregistrer le joueur", type="primary", use_container_width=True)
+        if submitted:
+            nom_clean = p_nom.strip()
+            if not nom_clean:
+                st.error("Le nom du joueur est obligatoire.")
+                return
+
+            cur_df = _cached_players_df().copy()
+            if not cur_df.empty and nom_clean.lower() in cur_df["Nom du Joueur"].astype(str).str.strip().str.lower().tolist():
+                st.error(f"Le joueur « {nom_clean} » existe déjà dans la base.")
+                return
+
+            photo_saved_name = ""
+            if p_photo_file is not None:
+                os.makedirs("photo_joueur", exist_ok=True)
+                ext = os.path.splitext(p_photo_file.name)[1].lower() or ".png"
+                photo_saved_name = f"{_slug_name(nom_clean)}{ext}"
+                with open(os.path.join("photo_joueur", photo_saved_name), "wb") as f:
+                    f.write(p_photo_file.getvalue())
+
+            note_glob = int(round((p_att + p_def + p_col) / 3))
+            new_row = pd.DataFrame([{
+                "Nom du Joueur": nom_clean,
+                "Surnoms": p_surnoms.strip(),
+                "Note Globale": note_glob,
+                "Attaque": int(p_att),
+                "Défense": int(p_def),
+                "Gardien": int(p_gk),
+                "Collectif": int(p_col),
+                "Photo": photo_saved_name,
+            }])
+
+            updated_df = pd.concat([cur_df, new_row], ignore_index=True)
+            save_players_df(updated_df)
+            _invalidate_data_caches()
+
+            if auto_check_match:
+                st.session_state[f"pchk_{nom_clean}"] = True
+
+            st.rerun()
+
+
+@st.dialog("🃏 Ajouter un nouveau joker", width="medium")
+def _show_add_joker_popup(players_list: list[str]):
+    with st.form("form_add_new_joker", clear_on_submit=True):
+        j_nom_raw = st.text_input("Nom du joker *", placeholder="Ex: Joker Lucas (ou juste Lucas)")
+        j_rattache = st.selectbox(
+            "Joueur rattaché (optionnel)",
+            options=["Aucun"] + players_list,
+            index=0,
+        )
+
+        c1, c2 = st.columns(2)
+        with c1:
+            j_att = st.slider("Attaque", 1, 10, 6)
+            j_gk = st.slider("Gardien", 1, 10, 2)
+        with c2:
+            j_def = st.slider("Défense", 1, 10, 6)
+            j_col = st.slider("Collectif", 1, 10, 6)
+
+        j_photo_file = st.file_uploader(
+            "Photo détourée (optionnel, enregistrée dans photo_joueur/)",
+            type=["png", "jpg", "jpeg", "webp"],
+        )
+        auto_check_match = st.checkbox("Cocher ce joker pour le match en cours", value=True)
+
+        submitted = st.form_submit_button("✅ Enregistrer le joker", type="primary", use_container_width=True)
+        if submitted:
+            nom_clean = j_nom_raw.strip()
+            if not nom_clean:
+                st.error("Le nom du joker est obligatoire.")
+                return
+            if not nom_clean.lower().startswith("joker"):
+                nom_clean = f"Joker {nom_clean}"
+
+            cur_df = _repair_and_load_jokers().copy()
+            if not cur_df.empty and "Nom Joker" in cur_df.columns:
+                if nom_clean.lower() in cur_df["Nom Joker"].astype(str).str.strip().str.lower().tolist():
+                    st.error(f"Le joker « {nom_clean} » existe déjà.")
+                    return
+
+            photo_saved_name = ""
+            if j_photo_file is not None:
+                os.makedirs("photo_joueur", exist_ok=True)
+                ext = os.path.splitext(j_photo_file.name)[1].lower() or ".png"
+                photo_saved_name = f"{_slug_name(nom_clean)}{ext}"
+                with open(os.path.join("photo_joueur", photo_saved_name), "wb") as f:
+                    f.write(j_photo_file.getvalue())
+
+            note_glob = int(round((j_att + j_def + j_col) / 3))
+            new_row = pd.DataFrame([{
+                "Nom Joker": nom_clean,
+                "Joueur Rattaché": j_rattache,
+                "Note Globale": note_glob,
+                "Attaque": int(j_att),
+                "Défense": int(j_def),
+                "Gardien": int(j_gk),
+                "Collectif": int(j_col),
+                "Photo": photo_saved_name,
+            }])
+
+            updated_df = pd.concat([cur_df, new_row], ignore_index=True)
+            _ensure_jokers_table_schema(_find_sqlite_db_path())
+            save_jokers_df(updated_df)
+            _invalidate_data_caches()
+
+            if auto_check_match:
+                st.session_state[f"jchk_{nom_clean}"] = True
+
+            st.rerun()
+
+
 top_bar_l, top_bar_r = st.columns([5, 1.2])
 with top_bar_l:
     st.title("⚽ Soccer FFL Kompo")
@@ -1763,6 +1895,14 @@ with tab_match:
                     st.caption(f"Lignes non reconnues : {' | '.join(st.session_state['wa_last_unmatched'])}")
 
     with st.expander("📋 Liste des joueurs & jokers à cliquer (icône 📷 si photo présente)", expanded=True):
+        add_btn_c1, add_btn_c2, _ = st.columns([1.3, 1.3, 2.4])
+        with add_btn_c1:
+            if st.button("➕ Nouveau joueur", use_container_width=True, key="btn_open_add_player_match"):
+                _show_add_player_popup()
+        with add_btn_c2:
+            if st.button("🃏 Nouveau joker", use_container_width=True, key="btn_open_add_joker_match"):
+                _show_add_joker_popup(player_names)
+
         search_q = st.text_input(
             "Filtrer un joueur / surnom / joker :",
             value="",
@@ -2018,16 +2158,19 @@ with tab_match:
 # ==============================================================================
 with tab_players:
     st.subheader("👥 Base des Joueurs")
-    pl_c1, pl_c2 = st.columns([1.8, 3.2])
+    pl_c1, pl_c2, pl_c3 = st.columns([1.5, 1.8, 2.7])
     with pl_c1:
-        if st.button("🔄 Réimporter depuis Excel", key="btn_reimport_players_xl"):
+        if st.button("➕ Nouveau joueur", type="primary", use_container_width=True, key="btn_open_add_player_tab"):
+            _show_add_player_popup()
+    with pl_c2:
+        if st.button("🔄 Réimporter depuis Excel", use_container_width=True, key="btn_reimport_players_xl"):
             ok, msg = _import_players_from_local_excel()
             if ok:
                 st.success(msg)
                 st.rerun()
             else:
                 st.warning(msg)
-    with pl_c2:
+    with pl_c3:
         with_photo_cnt = sum(1 for pname in player_names if photo_lookup.get(pname, False))
         st.caption(f"Total joueurs : {len(players_df)} — Avec photo trouvée (📷) : {with_photo_cnt}")
 
@@ -2048,16 +2191,19 @@ with tab_players:
 # ==============================================================================
 with tab_jokers:
     st.subheader("🃏 Base des Jokers")
-    jk_c1, jk_c2 = st.columns([1.8, 3.2])
+    jk_c1, jk_c2, jk_c3 = st.columns([1.5, 1.8, 2.7])
     with jk_c1:
-        if st.button("🔄 Réimporter depuis Excel", key="btn_reimport_jokers_xl"):
+        if st.button("🃏 Nouveau joker", type="primary", use_container_width=True, key="btn_open_add_joker_tab"):
+            _show_add_joker_popup(player_names)
+    with jk_c2:
+        if st.button("🔄 Réimporter depuis Excel", use_container_width=True, key="btn_reimport_jokers_xl"):
             ok, msg = _import_jokers_from_local_excel()
             if ok:
                 st.success(msg)
                 st.rerun()
             else:
                 st.warning(msg)
-    with jk_c2:
+    with jk_c3:
         st.caption(f"Total jokers enregistrés : {len(joker_names)}")
 
     edited_jokers = st.data_editor(
