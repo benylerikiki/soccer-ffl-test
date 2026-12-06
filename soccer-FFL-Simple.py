@@ -43,6 +43,7 @@ DB_PATH = "soccer_ffl.db"
 FIELDS_DIR = "terrains"
 FONTS_DIR = "fonts"
 DRAG_COMP_DIR = "drag_calib"
+FONT_PICKER_DIR = "font_picker_comp"
 PHOTOS_DIRS = ["photo_joueur", "photos", "images", "joueurs", "."]
 CARD_DIRS = ["carte_fut", "cards_fut", "."]
 DEFAULT_FONT_FILENAME = "Dusha-FIFA WorldCup 2018.ttf"
@@ -64,6 +65,7 @@ INTRO_CANDIDATES = [
 os.makedirs(FIELDS_DIR, exist_ok=True)
 os.makedirs(FONTS_DIR, exist_ok=True)
 os.makedirs(DRAG_COMP_DIR, exist_ok=True)
+os.makedirs(FONT_PICKER_DIR, exist_ok=True)
 
 DEFAULT_SLOTS = [
     ("T1_1", "Équipe 1 — Poste 1", 12.0, 22.0, 1.0),
@@ -314,6 +316,159 @@ def _get_drag_stage_component():
 
 
 _drag_stage_widget = _get_drag_stage_component()
+
+
+# ==============================================================================
+# COMPOSANT SÉLECTEUR VISUEL DE POLICE (CHAQUE POLICE RENDUE DANS SON STYLE)
+# ==============================================================================
+_FONT_PICKER_HTML = """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    background: transparent;
+    font-family: sans-serif;
+  }
+  * { box-sizing: border-box; }
+  .picker-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 8px;
+    padding: 4px 2px;
+  }
+  .font-card {
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(15, 23, 42, 0.65);
+    color: #f8fafc;
+    border-radius: 10px;
+    padding: 8px 12px;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.15s ease;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 54px;
+  }
+  .font-card:hover {
+    border-color: #38bdf8;
+    background: rgba(30, 41, 59, 0.92);
+    transform: translateY(-1px);
+  }
+  .font-card.active {
+    border: 2px solid #00f0ff;
+    background: rgba(0, 240, 255, 0.14);
+    box-shadow: 0 0 12px rgba(0, 240, 255, 0.25);
+  }
+  .font-sample {
+    font-size: 19px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .font-meta {
+    font-family: monospace;
+    font-size: 10px;
+    color: #94a3b8;
+    margin-top: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+</style>
+</head>
+<body>
+<style id="dynamic-faces"></style>
+<div id="grid" class="picker-grid"></div>
+<script>
+  function sendToStreamlit(type, data) {
+    window.parent.postMessage(Object.assign({
+      isStreamlitMessage: true,
+      type: type
+    }, data), "*");
+  }
+
+  let clickSeq = 0;
+
+  function renderFonts(args) {
+    const styleEl = document.getElementById("dynamic-faces");
+    const grid = document.getElementById("grid");
+    styleEl.textContent = args.faces_css || "";
+
+    const items = args.items || [];
+    const selectedKey = args.selected || "";
+    grid.innerHTML = "";
+
+    items.forEach((it) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "font-card" + (it.file_name === selectedKey ? " active" : "");
+
+      const sample = document.createElement("div");
+      sample.className = "font-sample";
+      sample.style.fontFamily = "'" + it.family + "', sans-serif";
+      sample.textContent = it.label;
+
+      const meta = document.createElement("div");
+      meta.className = "font-meta";
+      meta.textContent = it.file_name;
+
+      btn.appendChild(sample);
+      btn.appendChild(meta);
+
+      btn.addEventListener("click", () => {
+        clickSeq += 1;
+        sendToStreamlit("streamlit:setComponentValue", {
+          value: { file_name: it.file_name, seq: clickSeq }
+        });
+      });
+
+      grid.appendChild(btn);
+    });
+
+    requestAnimationFrame(() => {
+      const h = Math.min(340, Math.max(72, document.body.scrollHeight + 6));
+      document.body.style.overflowY = document.body.scrollHeight > 340 ? "auto" : "hidden";
+      sendToStreamlit("streamlit:setFrameHeight", { height: h });
+    });
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "streamlit:render") {
+      renderFonts(event.data.args || {});
+    }
+  });
+
+  sendToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+  sendToStreamlit("streamlit:setFrameHeight", { height: 180 });
+</script>
+</body>
+</html>
+"""
+
+
+def _get_font_picker_component():
+    index_path = os.path.join(FONT_PICKER_DIR, "index.html")
+    write_needed = True
+    if os.path.isfile(index_path):
+        try:
+            with open(index_path, "r", encoding="utf-8") as f:
+                if f.read() == _FONT_PICKER_HTML:
+                    write_needed = False
+        except Exception:
+            write_needed = True
+    if write_needed:
+        with open(index_path, "w", encoding="utf-8") as f:
+            f.write(_FONT_PICKER_HTML)
+    return components.declare_component("ffl_font_picker", path=FONT_PICKER_DIR)
+
+
+_font_picker_widget = _get_font_picker_component()
 
 
 def _find_sqlite_db_path() -> str:
@@ -999,49 +1154,157 @@ def _scan_card_images(_sig: tuple = ()) -> dict[str, str]:
     return found
 
 
-def _resolve_role_card_bg_src(series_label: str, card_images_map: dict[str, str], role: str = "t1") -> str:
-    """Résout le visuel de carte selon le rôle ('t1', 't2', 'joker') et la série choisie.
-    Par défaut (série 'card'), utilise card_blue.png, card_red.png et card_yellow.png.
+@st.cache_data(show_spinner=False)
+def _scan_card_files_by_series(_sig: tuple = ()) -> dict[str, list[str]]:
+    """Regroupe les chemins de fichiers de cartes par série (ex: 'fut-22', 'fut-23', 'card', etc.)."""
+    grouped: dict[str, list[str]] = {}
+    exts = {".png", ".jpg", ".jpeg", ".webp"}
+
+    for folder in CARD_DIRS:
+        if not os.path.isdir(folder):
+            continue
+        for fname in sorted(os.listdir(folder)):
+            fpath = os.path.join(folder, fname) if folder != "." else fname
+            if not os.path.isfile(fpath):
+                continue
+            stem, ext = os.path.splitext(fname)
+            if ext.lower() not in exts:
+                continue
+            stem_l = stem.lower()
+            if folder == "." and not stem_l.startswith("card"):
+                continue
+
+            if stem_l in ("card", "card_blue", "card_red", "card_yellow") or stem_l.startswith("card_"):
+                series_key = "card"
+            else:
+                m = re.match(r"^([a-z]+-\d+)", stem_l)
+                if m:
+                    series_key = m.group(1)
+                else:
+                    series_key = stem_l.split("_")[0].split("-")[0]
+
+            grouped.setdefault(series_key, [])
+            if fpath not in grouped[series_key]:
+                grouped[series_key].append(fpath)
+
+    return grouped
+
+
+def _get_three_distinct_cards_for_series(
+    series_label: str,
+    card_images_map: dict[str, str],
+    series_files_map: dict[str, list[str]],
+    roll_seed: int = 0,
+) -> dict[str, str]:
+    """Retourne un dictionnaire {'t1': data_url, 't2': data_url, 'joker': data_url} avec 3 cartes distinctes.
+    - Pour 'card' : strictement card_blue.png, card_red.png, card_yellow.png.
+    - Pour une série FUT/FC : pioche 3 visuels distincts parmi les fichiers de cette série.
     """
     s = str(series_label or "card").strip().lower()
-    r = str(role or "t1").strip().lower()
 
     if s == "card":
-        if r == "joker":
-            candidates = ["card_yellow", "card_yellow.png", "card", "card.png"]
-        elif r == "t2":
-            candidates = ["card_red", "card_red.png", "card", "card.png"]
-        else:
-            candidates = ["card_blue", "card_blue.png", "card", "card.png"]
+        def _pick_base(names: list[str]) -> str:
+            for nm in names:
+                if nm in card_images_map:
+                    return card_images_map[nm]
+            return next(iter(card_images_map.values()), "")
+
+        return {
+            "t1": _pick_base(["card_blue.png", "card_blue", "card.png", "card"]),
+            "t2": _pick_base(["card_red.png", "card_red", "card.png", "card"]),
+            "joker": _pick_base(["card_yellow.png", "card_yellow", "card.png", "card"]),
+        }
+
+    candidates = list(series_files_map.get(s, []))
+    if not candidates:
+        for k_ser, files_list in series_files_map.items():
+            if s in k_ser or k_ser in s:
+                for f in files_list:
+                    if f not in candidates:
+                        candidates.append(f)
+
+    if not candidates:
+        return _get_three_distinct_cards_for_series("card", card_images_map, series_files_map, roll_seed)
+
+    rng = random.Random(f"{s}_{roll_seed}")
+    shuffled = candidates[:]
+    rng.shuffle(shuffled)
+
+    if len(shuffled) >= 3:
+        picked_paths = shuffled[:3]
+    elif len(shuffled) == 2:
+        picked_paths = [shuffled[0], shuffled[1], shuffled[0]]
     else:
-        if r == "joker":
-            candidates = [
-                f"{s}_yellow", f"{s}_yellow.png", f"{s}_joker", f"{s}_joker.png",
-                "card_yellow", "card_yellow.png",
-                s, f"{s}.png", f"{s}-base-rare-gold", f"{s}-base-rare-gold.png",
-            ]
-        elif r == "t2":
-            candidates = [
-                f"{s}_red", f"{s}_red.png", f"{s}-team2", f"{s}-team2.png",
-                s, f"{s}.png", f"{s}-base-rare-gold", f"{s}-base-rare-gold.png",
-                "card_red", "card_red.png",
-            ]
-        else:
-            candidates = [
-                f"{s}_blue", f"{s}_blue.png", f"{s}-team1", f"{s}-team1.png",
-                s, f"{s}.png", f"{s}-base-rare-gold", f"{s}-base-rare-gold.png",
-                "card_blue", "card_blue.png",
-            ]
+        picked_paths = [shuffled[0], shuffled[0], shuffled[0]]
 
-    for c in candidates:
-        if c in card_images_map:
-            return card_images_map[c]
+    urls = []
+    for fpath in picked_paths:
+        key_l = fpath.replace("\\", "/").lower()
+        base_l = os.path.basename(fpath).lower()
+        src = card_images_map.get(key_l) or card_images_map.get(base_l)
+        if not src and os.path.isfile(fpath):
+            src = _file_to_data_url_cached(fpath, os.path.getmtime(fpath))
+        urls.append(src or "")
 
-    for key, src in card_images_map.items():
-        if s and s != "card" and s in key:
-            return src
+    return {
+        "t1": urls[0],
+        "t2": urls[1],
+        "joker": urls[2],
+    }
 
-    return next(iter(card_images_map.values()), "")
+
+def _get_three_distinct_card_paths_for_series(
+    series_label: str,
+    series_files_map: dict[str, list[str]],
+    roll_seed: int = 0,
+) -> dict[str, str]:
+    """Même sélection de 3 cartes distinctes, en retournant les chemins fichiers pour le rendu PNG PIL."""
+    s = str(series_label or "card").strip().lower()
+
+    def _find_exact(names: list[str]) -> str:
+        for folder in CARD_DIRS:
+            if not os.path.isdir(folder):
+                continue
+            for nm in names:
+                fp = os.path.join(folder, nm) if folder != "." else nm
+                if os.path.isfile(fp):
+                    return fp
+        return ""
+
+    if s == "card":
+        return {
+            "t1": _find_exact(["card_blue.png", "card.png"]),
+            "t2": _find_exact(["card_red.png", "card.png"]),
+            "joker": _find_exact(["card_yellow.png", "card.png"]),
+        }
+
+    candidates = list(series_files_map.get(s, []))
+    if not candidates:
+        for k_ser, files_list in series_files_map.items():
+            if s in k_ser or k_ser in s:
+                for f in files_list:
+                    if f not in candidates:
+                        candidates.append(f)
+
+    if not candidates:
+        return _get_three_distinct_card_paths_for_series("card", series_files_map, roll_seed)
+
+    rng = random.Random(f"{s}_{roll_seed}")
+    shuffled = candidates[:]
+    rng.shuffle(shuffled)
+
+    if len(shuffled) >= 3:
+        picked = shuffled[:3]
+    elif len(shuffled) == 2:
+        picked = [shuffled[0], shuffled[1], shuffled[0]]
+    else:
+        picked = [shuffled[0], shuffled[0], shuffled[0]]
+
+    return {
+        "t1": picked[0],
+        "t2": picked[1],
+        "joker": picked[2],
+    }
 
 
 def _get_card_photo_placement(series_label: str, cards_cfg_df: pd.DataFrame) -> dict:
@@ -1290,17 +1553,27 @@ def _build_raw_card_html(
     player_data: dict,
     series_label: str,
     card_images_map: dict[str, str],
+    series_files_map: dict[str, list[str]],
     photo_cfg: dict,
     photo_index: dict[str, str],
     font_px: int = 12,
     extra_style: str = "",
     interactive_drag: bool = False,
     card_role: str | None = None,
+    roll_seed: int = 0,
 ) -> str:
     nom_raw = str(player_data.get("Nom", "")).strip()
     is_joker = bool(player_data.get("IsJoker", False)) or nom_raw.lower().startswith("joker")
     role_eff = "joker" if is_joker else (card_role or "t1")
-    card_bg_src = _resolve_role_card_bg_src(series_label, card_images_map, role=role_eff)
+
+    role_cards = _get_three_distinct_cards_for_series(
+        series_label=series_label,
+        card_images_map=card_images_map,
+        series_files_map=series_files_map,
+        roll_seed=roll_seed,
+    )
+    card_bg_src = role_cards.get(role_eff) or role_cards.get("t1", "")
+
     photo_src = player_data.get("_PhotoDataUrl") or _get_photo_data_url(
         player_data.get("Photo", ""),
         nom_raw,
@@ -1369,18 +1642,26 @@ def _build_raw_card_html(
 def _render_series_three_cards_preview(
     series_label: str,
     card_images_map: dict[str, str],
+    series_files_map: dict[str, list[str]],
     photo_cfg: dict,
     font_px: int = 12,
+    roll_seed: int = 0,
 ):
-    """Affiche uniquement les 3 cartes modèles (Équipe 1, Équipe 2, Joker) sans joueurs."""
+    """Affiche uniquement les 3 cartes modèles distinctes (Équipe 1, Équipe 2, Joker) sans joueurs."""
+    role_cards = _get_three_distinct_cards_for_series(
+        series_label=series_label,
+        card_images_map=card_images_map,
+        series_files_map=series_files_map,
+        roll_seed=roll_seed,
+    )
     roles = [
-        ("t1", "🔵 Équipe 1"),
-        ("t2", "🔴 Équipe 2"),
-        ("joker", "🟡 Joker"),
+        ("t1", "ÉQUIPE 1"),
+        ("t2", "ÉQUIPE 2"),
+        ("joker", "JOKER"),
     ]
     _, c1, c2, c3, _ = st.columns([1.2, 1, 1, 1, 1.2])
-    for col, (role_key, role_lbl) in zip([c1, c2, c3], roles):
-        bg_src = _resolve_role_card_bg_src(series_label, card_images_map, role=role_key)
+    for col, (role_key, role_txt) in zip([c1, c2, c3], roles):
+        bg_src = role_cards.get(role_key, "")
         cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
         scale_factor = (float(font_px) / 12.0) * 0.72 if font_px else 0.72
         name_px = max(8, int(round(cfg_name_px * scale_factor)))
@@ -1388,7 +1669,7 @@ def _render_series_three_cards_preview(
         name_y = float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))
 
         bg_html = (
-            f"<img src='{bg_src}' alt='{role_lbl}' "
+            f"<img src='{bg_src}' alt='{role_txt}' "
             "style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:1;pointer-events:none;' />"
             if bg_src
             else ""
@@ -1397,7 +1678,7 @@ def _render_series_three_cards_preview(
             f"<div class='ffl-raw-card-name' style='position:absolute;left:{name_x}%;top:{name_y}%;transform:translate(-50%,-50%);"
             f"width:92%;text-align:center;z-index:3;font-weight:800;font-size:{name_px}px;line-height:1.1;"
             f"color:#ffffff;text-shadow:0 2px 4px rgba(0,0,0,0.95);pointer-events:none;'>"
-            f"{role_lbl.split(' ', 1)[1].upper()}</div>"
+            f"{role_txt}</div>"
         )
         card_html = (
             "<div class='ffl-raw-card' style='position:relative;width:100%;max-width:165px;margin:0 auto;aspect-ratio:3/4;"
@@ -1442,10 +1723,13 @@ def _render_empty_field_preview(
 def _render_card_selector_after_selection(
     prefix: str,
     series_choices: list[str],
-) -> str:
+) -> tuple[str, int]:
     w_gen_key = f"{prefix}_w_gen"
+    w_seed_key = f"{prefix}_w_card_seed"
     if w_gen_key not in st.session_state or st.session_state[w_gen_key] not in series_choices:
         st.session_state[w_gen_key] = "card" if "card" in series_choices else (series_choices[0] if series_choices else "card")
+    if w_seed_key not in st.session_state:
+        st.session_state[w_seed_key] = 0
 
     st.markdown("#### 🃏 Choix de la série de cartes")
 
@@ -1454,10 +1738,15 @@ def _render_card_selector_after_selection(
     def _on_random_fut():
         if fut_pool:
             st.session_state[w_gen_key] = random.choice(fut_pool)
+        st.session_state[w_seed_key] = int(st.session_state.get(w_seed_key, 0)) + 1
 
     def _on_reset_base_card():
         if "card" in series_choices:
             st.session_state[w_gen_key] = "card"
+        st.session_state[w_seed_key] = 0
+
+    def _on_change_series():
+        st.session_state[w_seed_key] = int(st.session_state.get(w_seed_key, 0)) + 1
 
     c1, c2, c3 = st.columns([1.2, 1.3, 2.5])
     with c1:
@@ -1465,9 +1754,9 @@ def _render_card_selector_after_selection(
     with c2:
         st.button("🎲 Random FUT", disabled=not fut_pool, key=f"{prefix}_btn_random_fut", on_click=_on_random_fut)
     with c3:
-        sel = st.selectbox("Série :", options=series_choices, key=w_gen_key)
+        sel = st.selectbox("Série :", options=series_choices, key=w_gen_key, on_change=_on_change_series)
 
-    return str(sel)
+    return str(sel), int(st.session_state.get(w_seed_key, 0))
 
 
 def _render_field_composition(
@@ -1480,6 +1769,7 @@ def _render_field_composition(
     fonts_catalog: dict[str, dict],
     selected_font_file: str,
     card_images_map: dict[str, str],
+    series_files_map: dict[str, list[str]],
     photo_cfg: dict,
     photo_index: dict[str, str],
     card_title_px: int = 12,
@@ -1487,6 +1777,7 @@ def _render_field_composition(
     show_grid_for_slot: bool = False,
     height_px: int = 640,
     series_label: str = "card",
+    roll_seed: int = 0,
     interactive_drag: bool = False,
     widget_key: str = "field_drag_comp",
 ):
@@ -1522,11 +1813,13 @@ def _render_field_composition(
             player_data=p_data,
             series_label=series_label,
             card_images_map=card_images_map,
+            series_files_map=series_files_map,
             photo_cfg=photo_cfg,
             photo_index=photo_index,
             font_px=card_title_px,
             extra_style="width:100%;height:100%;",
             card_role=slot_role,
+            roll_seed=roll_seed,
         )
 
         drag_attrs = (
@@ -1679,42 +1972,6 @@ def _load_pil_font(font_filename: str, size: int) -> ImageFont.FreeTypeFont | Im
     return ImageFont.load_default()
 
 
-def _find_card_template_path(kind: str, series_label: str = "card") -> str:
-    s = str(series_label or "card").strip().lower()
-    if s == "card":
-        if kind == "joker":
-            names = ["card_yellow.png", "card.png"]
-        elif kind == "t2":
-            names = ["card_red.png", "card.png"]
-        else:
-            names = ["card_blue.png", "card.png"]
-    else:
-        if kind == "joker":
-            names = [
-                f"{s}_yellow.png", f"{s}_joker.png", "card_yellow.png",
-                f"{s}.png", "card.png",
-            ]
-        elif kind == "t2":
-            names = [
-                f"{s}_red.png", f"{s}-team2.png", f"{s}.png",
-                "card_red.png", "card.png",
-            ]
-        else:
-            names = [
-                f"{s}_blue.png", f"{s}-team1.png", f"{s}.png",
-                "card_blue.png", "card.png",
-            ]
-
-    for folder in CARD_DIRS:
-        if not os.path.isdir(folder):
-            continue
-        for cname in names:
-            fpath = os.path.join(folder, cname) if folder != "." else cname
-            if os.path.isfile(fpath):
-                return fpath
-    return ""
-
-
 def _create_fallback_card_pil(w: int, h: int, kind: str) -> Image.Image:
     card = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(card, "RGBA")
@@ -1756,7 +2013,9 @@ def _generate_standard_pitch_match_png(
     photo_index: dict[str, str],
     photo_cfg: dict,
     selected_font_file: str,
+    series_files_map: dict[str, list[str]],
     series_label: str = "card",
+    roll_seed: int = 0,
 ) -> bytes:
     W, H = 1536, 1024
     bg_green = (36, 91, 56)
@@ -1802,6 +2061,12 @@ def _generate_standard_pitch_match_png(
         (0.590, 0.715),
     ]
 
+    role_paths = _get_three_distinct_card_paths_for_series(
+        series_label=series_label,
+        series_files_map=series_files_map,
+        roll_seed=roll_seed,
+    )
+
     card_w, card_h = 118, 162
     p_size_pct = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
     p_x_pct = float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))
@@ -1816,8 +2081,8 @@ def _generate_standard_pitch_match_png(
         is_joker = bool(player.get("IsJoker", False)) or nom_raw.lower().startswith("joker")
         kind = "joker" if is_joker else team_kind
 
-        tpl_path = _find_card_template_path(kind, series_label)
-        if tpl_path:
+        tpl_path = role_paths.get(kind, "")
+        if tpl_path and os.path.isfile(tpl_path):
             card_img = Image.open(tpl_path).convert("RGBA").resize((card_w, card_h), Image.Resampling.LANCZOS)
         else:
             card_img = _create_fallback_card_pil(card_w, card_h, kind)
@@ -1898,7 +2163,9 @@ def _show_convocation_popup(
     photo_index: dict[str, str],
     photo_cfg: dict,
     selected_font_file: str,
+    series_files_map: dict[str, list[str]],
     series_label: str = "card",
+    roll_seed: int = 0,
 ):
     png_bytes = _generate_standard_pitch_match_png(
         team1=team1,
@@ -1906,7 +2173,9 @@ def _show_convocation_popup(
         photo_index=photo_index,
         photo_cfg=photo_cfg,
         selected_font_file=selected_font_file,
+        series_files_map=series_files_map,
         series_label=series_label,
+        roll_seed=roll_seed,
     )
 
     st.image(png_bytes, use_container_width=True)
@@ -2093,6 +2362,7 @@ fields_sig = _dir_signature([FIELDS_DIR])
 fonts_catalog = _load_local_fonts_catalog(FONTS_DIR, fonts_sig)
 font_file_keys = list(fonts_catalog.keys())
 card_images_map = _scan_card_images(cards_sig)
+series_files_map = _scan_card_files_by_series(cards_sig)
 photos_file_index = _build_photos_file_index(photos_sig)
 
 preferred_default_font = (
@@ -2118,6 +2388,9 @@ gen_cfg_df = _cached_generations_cfg_df()
 cards_cfg_df = _cached_cards_cfg_df()
 
 series_choices = list(DEFAULT_SERIES)
+for s_detected in sorted(series_files_map.keys()):
+    if s_detected and s_detected.lower() not in [s.lower() for s in series_choices]:
+        series_choices.append(s_detected)
 for df_src in (cards_cfg_df, gen_cfg_df):
     if df_src is not None and not df_src.empty:
         for col_name in ("Génération", "Carte"):
@@ -2175,20 +2448,32 @@ def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fo
         cur_f = preferred_default_font
         st.session_state["ui_font_file"] = cur_f
 
-    if widget_key not in st.session_state or st.session_state[widget_key] not in font_file_keys:
-        st.session_state[widget_key] = cur_f
+    cur_label = fonts_catalog[cur_f]["label"]
+    with st.expander(f"{label} **{cur_label}** (`{cur_f}`) — Cliquer pour choisir visuellement", expanded=False):
+        faces_css, _ = _get_font_face_css(fonts_catalog, cur_f)
+        items_payload = [
+            {
+                "file_name": fk,
+                "label": fonts_catalog[fk]["label"],
+                "family": fonts_catalog[fk]["family"],
+            }
+            for fk in font_file_keys
+        ]
+        picked = _font_picker_widget(
+            faces_css=faces_css,
+            items=items_payload,
+            selected=cur_f,
+            key=f"{widget_key}_visual_picker",
+            default=None,
+        )
+        if isinstance(picked, dict) and picked.get("file_name") in fonts_catalog:
+            seq_key = f"{widget_key}_picker_seq"
+            if st.session_state.get(seq_key) != picked.get("seq"):
+                st.session_state[seq_key] = picked.get("seq")
+                st.session_state["ui_font_file"] = picked["file_name"]
+                st.rerun()
 
-    def _on_font_select():
-        st.session_state["ui_font_file"] = st.session_state[widget_key]
-
-    return st.selectbox(
-        label,
-        options=font_file_keys,
-        disabled=False,
-        format_func=lambda fk: f"{fonts_catalog[fk]['label']} ({fk})",
-        key=widget_key,
-        on_change=_on_font_select,
-    )
+    return st.session_state["ui_font_file"]
 
 
 def _build_pool_from_names(
@@ -2464,7 +2749,7 @@ with tab_match:
                     st.rerun()
 
     st.divider()
-    cur_series_match = _render_card_selector_after_selection(
+    cur_series_match, cur_seed_match = _render_card_selector_after_selection(
         prefix="match",
         series_choices=series_choices,
     )
@@ -2474,11 +2759,13 @@ with tab_match:
     _render_series_three_cards_preview(
         series_label=cur_series_match,
         card_images_map=card_images_map,
+        series_files_map=series_files_map,
         photo_cfg=match_photo_cfg,
         font_px=int(st.session_state["ui_card_font_px"]),
+        roll_seed=cur_seed_match,
     )
 
-    opt_c1, opt_c2 = st.columns([1.5, 1.5])
+    opt_c1, opt_c2 = st.columns([1.8, 1.2])
     with opt_c1:
         _render_local_font_selectbox(widget_key="match_w_font", label="🔤 Police (/fonts) :")
 
@@ -2516,7 +2803,9 @@ with tab_match:
             photo_index=photos_file_index,
             photo_cfg=match_photo_cfg,
             selected_font_file=st.session_state["ui_font_file"],
+            series_files_map=series_files_map,
             series_label=cur_series_match,
+            roll_seed=cur_seed_match,
         )
 
     s1 = _compute_team_stats(t1)
@@ -2550,11 +2839,13 @@ with tab_match:
                 fonts_catalog=fonts_catalog,
                 selected_font_file=st.session_state["ui_font_file"],
                 card_images_map=card_images_map,
+                series_files_map=series_files_map,
                 photo_cfg=match_photo_cfg,
                 photo_index=photos_file_index,
                 card_title_px=int(st.session_state["ui_card_font_px"]),
                 height_px=640,
                 series_label=cur_series_match,
+                roll_seed=cur_seed_match,
             )
         else:
             _render_empty_field_preview(
@@ -2873,6 +3164,7 @@ with tab_calib:
             st.session_state[mem_slots_key] = pos_dict
 
             calib_series = st.session_state.get("match_w_gen", "card")
+            calib_seed = int(st.session_state.get("match_w_card_seed", 0))
             drag_field_res = _render_field_composition(
                 field_key=selected_key,
                 cat_map=catalog_map,
@@ -2883,6 +3175,7 @@ with tab_calib:
                 fonts_catalog=fonts_catalog,
                 selected_font_file=st.session_state["ui_font_file"],
                 card_images_map=card_images_map,
+                series_files_map=series_files_map,
                 photo_cfg=_get_card_photo_placement(calib_series, cards_cfg_df),
                 photo_index=photos_file_index,
                 card_title_px=int(st.session_state["ui_card_font_px"]),
@@ -2890,6 +3183,7 @@ with tab_calib:
                 show_grid_for_slot=True,
                 height_px=640,
                 series_label=calib_series,
+                roll_seed=calib_seed,
                 interactive_drag=True,
                 widget_key=f"drag_field_stage_{selected_key}",
             )
@@ -3138,6 +3432,7 @@ with tab_calib:
                     player_data=sample_player_obj,
                     series_label=calib_target_gen,
                     card_images_map=card_images_map,
+                    series_files_map=series_files_map,
                     photo_cfg=live_cfg,
                     photo_index=photos_file_index,
                     font_px=int(st.session_state["ui_card_font_px"]),
@@ -3185,7 +3480,7 @@ with tab_calib:
 
     with sub_t3:
         st.caption(f"Par défaut : `{DEFAULT_FONT_FILENAME}`. Sélectionne une police du dossier `{FONTS_DIR}/` (.ttf, .otf, .woff, .woff2).")
-        f_cols = st.columns(2)
+        f_cols = st.columns([2, 1.2])
         with f_cols[0]:
             _render_local_font_selectbox(widget_key="calib_w_font", label="Police du dossier /fonts :")
         with f_cols[1]:
@@ -3248,7 +3543,7 @@ with tab_history:
         )
         cand_all_players = cand_t1 + cand_t2
 
-        h_series = _render_card_selector_after_selection(
+        h_series, h_seed = _render_card_selector_after_selection(
             prefix="hist",
             series_choices=series_choices,
         )
@@ -3258,11 +3553,13 @@ with tab_history:
         _render_series_three_cards_preview(
             series_label=h_series,
             card_images_map=card_images_map,
+            series_files_map=series_files_map,
             photo_cfg=hist_photo_cfg,
             font_px=int(st.session_state["ui_card_font_px"]),
+            roll_seed=h_seed,
         )
 
-        hc_f, hc_p = st.columns([1.5, 1.5])
+        hc_f, hc_p = st.columns([1.2, 1.8])
         with hc_f:
             regen_field = st.selectbox(
                 "🏟️ Terrain :",
@@ -3273,13 +3570,14 @@ with tab_history:
         with hc_p:
             _render_local_font_selectbox(widget_key="hist_w_font", label="🔤 Police (/fonts) :")
 
-        def _cb_regen_history_here(m_idx: int, f_key: str, u_series: str):
+        def _cb_regen_history_here(m_idx: int, f_key: str, u_series: str, u_seed: int):
             st.session_state["hist_active_preview_idx"] = m_idx
             st.session_state["hist_active_field"] = f_key
             st.session_state["hist_rendered_series"] = u_series
+            st.session_state["hist_rendered_seed"] = u_seed
             st.session_state["hist_show_rendered_field"] = True
 
-        def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], valid_jokers: list[str], u_series: str):
+        def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], valid_jokers: list[str], u_series: str, u_seed: int):
             merged_p = [p["Nom"] for p in all_p if p["Nom"] in valid_names]
             merged_j = [p["Nom"] for p in all_p if p["Nom"] in valid_jokers]
             for pname in valid_names:
@@ -3292,6 +3590,7 @@ with tab_history:
             st.session_state["team1_comp"] = t1_list
             st.session_state["team2_comp"] = t2_list
             st.session_state["match_w_gen"] = u_series
+            st.session_state["match_w_card_seed"] = u_seed
             st.session_state["hist_loaded_notice"] = True
 
         r_cols = st.columns([1.4, 1.5, 2.1])
@@ -3301,7 +3600,7 @@ with tab_history:
                 type="primary",
                 key="btn_hist_regen_apply",
                 on_click=_cb_regen_history_here,
-                args=(sel_hist_idx, regen_field, h_series),
+                args=(sel_hist_idx, regen_field, h_series, h_seed),
             )
 
         with r_cols[1]:
@@ -3309,7 +3608,7 @@ with tab_history:
                 "📤 Charger dans Composition & Match",
                 key="btn_hist_to_match",
                 on_click=_cb_send_history_to_match,
-                args=(cand_t1, cand_t2, cand_all_players, player_names, joker_names, h_series),
+                args=(cand_t1, cand_t2, cand_all_players, player_names, joker_names, h_series, h_seed),
             )
 
         if st.session_state.pop("hist_loaded_notice", False):
@@ -3342,6 +3641,7 @@ with tab_history:
                     except Exception:
                         h_pos = {}
                 active_h_series = st.session_state.get("hist_rendered_series", h_series)
+                active_h_seed = int(st.session_state.get("hist_rendered_seed", h_seed))
                 _render_field_composition(
                     field_key=active_h_field,
                     cat_map=catalog_map,
@@ -3352,11 +3652,13 @@ with tab_history:
                     fonts_catalog=fonts_catalog,
                     selected_font_file=st.session_state["ui_font_file"],
                     card_images_map=card_images_map,
+                    series_files_map=series_files_map,
                     photo_cfg=_get_card_photo_placement(active_h_series, cards_cfg_df),
                     photo_index=photos_file_index,
                     card_title_px=int(st.session_state["ui_card_font_px"]),
                     height_px=640,
                     series_label=active_h_series,
+                    roll_seed=active_h_seed,
                 )
         elif regen_field:
             _render_empty_field_preview(
