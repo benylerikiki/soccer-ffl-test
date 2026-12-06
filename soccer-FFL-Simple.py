@@ -1,10 +1,12 @@
 import base64
 import datetime
+from io import BytesIO
 import json
 import os
 import random
 import re
 import pandas as pd
+from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -86,22 +88,12 @@ def _find_intro_image_path() -> str:
     return ""
 
 
-@st.cache_data(show_spinner=False)
-def _load_intro_data_url(fpath: str, mtime: float) -> str:
-    ext = os.path.splitext(fpath)[1].lower()
-    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
-    with open(fpath, "rb") as f:
-        b64 = base64.b64encode(f.read()).decode("ascii")
-    return f"data:{mime};base64,{b64}"
-
-
 def _render_home_screen() -> bool:
     if st.session_state.get("home_entered", False):
         return True
 
     intro_path = _find_intro_image_path()
 
-    # La colonne du milieu définit la largeur commune exacte de l'image et du bouton
     _, center_col, _ = st.columns([1, 1.35, 1])
     with center_col:
         st.markdown(
@@ -877,6 +869,277 @@ def _normalize_history_team_list(
     return fallback
 
 
+# ==============================================================================
+# RENDU PNG STANDARD & POP-UP DE CONVOCATION
+# ==============================================================================
+def _load_pil_font(font_filename: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        os.path.join(FONTS_DIR, font_filename) if font_filename else "",
+        os.path.join(FONTS_DIR, DEFAULT_FONT_FILENAME),
+    ]
+    if os.path.isdir(FONTS_DIR):
+        for f in sorted(os.listdir(FONTS_DIR)):
+            if f.lower().endswith((".ttf", ".otf")):
+                candidates.append(os.path.join(FONTS_DIR, f))
+    for path in candidates:
+        if path and os.path.isfile(path):
+            try:
+                return ImageFont.truetype(path, size=size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _find_card_template_path(kind: str, series_label: str = "card") -> str:
+    s = str(series_label or "card").strip().lower()
+    if kind == "joker":
+        names = [
+            "card_joker.png", "joker.png", "card_white.png", "card_gold.png",
+            "fut-icon.png", "icon.png", "card_special.png",
+        ]
+    elif kind == "t2":
+        names = [
+            f"{s}_red.png", "card_red.png", "card_orange.png", "card_team2.png",
+            f"{s}-team2.png", f"{s}.png", "card.png",
+        ]
+    else:
+        names = [
+            f"{s}_blue.png", "card_blue.png", "card_purple.png", "card_team1.png",
+            f"{s}-team1.png", f"{s}.png", "card.png",
+        ]
+
+    for folder in CARD_DIRS:
+        if not os.path.isdir(folder):
+            continue
+        for cname in names:
+            fpath = os.path.join(folder, cname) if folder != "." else cname
+            if os.path.isfile(fpath):
+                return fpath
+    return ""
+
+
+def _create_fallback_card_pil(w: int, h: int, kind: str) -> Image.Image:
+    card = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(card, "RGBA")
+
+    if kind == "joker":
+        top_c, bot_c, border_c = (242, 242, 245), (205, 178, 110), (218, 185, 105, 255)
+    elif kind == "t2":
+        top_c, bot_c, border_c = (245, 95, 20), (145, 18, 35), (255, 185, 70, 255)
+    else:
+        top_c, bot_c, border_c = (52, 36, 138), (22, 14, 72), (165, 140, 255, 255)
+
+    shield = [
+        (w * 0.50, h * 0.02),
+        (w * 0.94, h * 0.11),
+        (w * 0.94, h * 0.87),
+        (w * 0.50, h * 0.98),
+        (w * 0.06, h * 0.87),
+        (w * 0.06, h * 0.11),
+    ]
+    grad = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(grad, "RGBA")
+    for y in range(h):
+        t = y / max(1, h - 1)
+        r = int(top_c[0] + (bot_c[0] - top_c[0]) * t)
+        g = int(top_c[1] + (bot_c[1] - top_c[1]) * t)
+        b = int(top_c[2] + (bot_c[2] - top_c[2]) * t)
+        gdraw.line([(0, y), (w, y)], fill=(r, g, b, 250))
+
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).polygon(shield, fill=255)
+    card.paste(grad, (0, 0), mask)
+    draw.polygon(shield, outline=border_c, width=max(3, w // 45))
+    return card
+
+
+def _generate_standard_pitch_match_png(
+    team1: list[dict],
+    team2: list[dict],
+    photo_index: dict[str, str],
+    photo_cfg: dict,
+    selected_font_file: str,
+    series_label: str = "card",
+) -> bytes:
+    W, H = 1536, 1024
+    bg_green = (36, 91, 56)
+    line_white = (242, 246, 243)
+
+    img = Image.new("RGBA", (W, H), (*bg_green, 255))
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    left, top, right, bottom = 96, 126, W - 96, H - 92
+    mid_x = W // 2
+    mid_y = (top + bottom) // 2
+    lw = 5
+
+    draw.rectangle([left, top, right, bottom], outline=line_white, width=lw)
+    draw.line([(mid_x, top), (mid_x, bottom)], fill=line_white, width=lw)
+
+    r_center = 122
+    draw.ellipse([mid_x - r_center, mid_y - r_center, mid_x + r_center, mid_y + r_center], outline=line_white, width=lw)
+    draw.ellipse([mid_x - 6, mid_y - 6, mid_x + 6, mid_y + 6], fill=line_white)
+
+    box_w = 160
+    box_top = mid_y - 202
+    box_bot = mid_y + 202
+    draw.rectangle([left, box_top, left + box_w, box_bot], outline=line_white, width=lw)
+    draw.rectangle([right - box_w, box_top, right, box_bot], outline=line_white, width=lw)
+
+    title_font = _load_pil_font(selected_font_file, size=36)
+    draw.text((W * 0.28, 68), "ÉQUIPE 1", fill=(255, 255, 255, 255), font=title_font, anchor="mm")
+    draw.text((W * 0.72, 68), "ÉQUIPE 2", fill=(255, 255, 255, 255), font=title_font, anchor="mm")
+
+    t1_coords = [
+        (0.123, 0.525),
+        (0.263, 0.300),
+        (0.263, 0.715),
+        (0.410, 0.355),
+        (0.410, 0.715),
+    ]
+    t2_coords = [
+        (0.877, 0.525),
+        (0.737, 0.300),
+        (0.737, 0.715),
+        (0.590, 0.355),
+        (0.590, 0.715),
+    ]
+
+    card_w, card_h = 176, 242
+    p_size_pct = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
+    p_x_pct = float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))
+    p_y_pct = float(photo_cfg.get("y_pct", DEFAULT_PHOTO_Y_PCT))
+
+    def _paste_player_card(player: dict, cx_norm: float, cy_norm: float, team_kind: str):
+        nom_raw = str(player.get("Nom", "")).strip()
+        is_joker = bool(player.get("IsJoker", False)) or nom_raw.lower().startswith("joker")
+        kind = "joker" if is_joker else team_kind
+
+        tpl_path = _find_card_template_path(kind, series_label)
+        if tpl_path:
+            card_img = Image.open(tpl_path).convert("RGBA").resize((card_w, card_h), Image.Resampling.LANCZOS)
+        else:
+            card_img = _create_fallback_card_pil(card_w, card_h, kind)
+
+        loc = _locate_photo_path(player.get("Photo", ""), nom_raw, photo_index)
+        if loc and os.path.isfile(loc):
+            try:
+                p_img = Image.open(loc).convert("RGBA")
+                target_pw = max(24, int(card_w * (p_size_pct / 100.0)))
+                ratio = target_pw / max(1, p_img.width)
+                target_ph = min(int(card_h * 0.58), max(24, int(p_img.height * ratio)))
+                target_pw = max(24, int(p_img.width * (target_ph / max(1, p_img.height))))
+                p_img = p_img.resize((target_pw, target_ph), Image.Resampling.LANCZOS)
+                px = int(card_w * (p_x_pct / 100.0) - target_pw / 2)
+                py = int(card_h * (p_y_pct / 100.0) - target_ph / 2)
+                card_img.alpha_composite(p_img, (px, py))
+            except Exception:
+                pass
+
+        cdraw = ImageDraw.Draw(card_img, "RGBA")
+        display_name = nom_raw.upper()
+        name_font = _load_pil_font(selected_font_file, size=21 if len(display_name) <= 9 else 18)
+
+        if is_joker and " " in display_name:
+            parts = display_name.split(" ", 1)
+            cdraw.text(
+                (card_w / 2, card_h * 0.78),
+                parts[0],
+                fill=(255, 255, 255, 255),
+                font=name_font,
+                anchor="mm",
+                stroke_width=2,
+                stroke_fill=(20, 20, 20, 255),
+            )
+            cdraw.text(
+                (card_w / 2, card_h * 0.86),
+                parts[1],
+                fill=(255, 255, 255, 255),
+                font=name_font,
+                anchor="mm",
+                stroke_width=2,
+                stroke_fill=(20, 20, 20, 255),
+            )
+        else:
+            cdraw.text(
+                (card_w / 2, card_h * 0.835),
+                display_name,
+                fill=(255, 255, 255, 255),
+                font=name_font,
+                anchor="mm",
+                stroke_width=2,
+                stroke_fill=(15, 15, 15, 235),
+            )
+
+        x0 = int(W * cx_norm - card_w / 2)
+        y0 = int(H * cy_norm - card_h / 2)
+        img.alpha_composite(card_img, (x0, y0))
+
+    for idx, p in enumerate(team1[:len(t1_coords)]):
+        _paste_player_card(p, t1_coords[idx][0], t1_coords[idx][1], "t1")
+
+    for idx, p in enumerate(team2[:len(t2_coords)]):
+        _paste_player_card(p, t2_coords[idx][0], t2_coords[idx][1], "t2")
+
+    buf = BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+@st.dialog("⚽ Convocation & Composition du Match", width="large")
+def _show_convocation_popup(
+    team1: list[dict],
+    team2: list[dict],
+    photo_index: dict[str, str],
+    photo_cfg: dict,
+    selected_font_file: str,
+    series_label: str = "card",
+):
+    png_bytes = _generate_standard_pitch_match_png(
+        team1=team1,
+        team2=team2,
+        photo_index=photo_index,
+        photo_cfg=photo_cfg,
+        selected_font_file=selected_font_file,
+        series_label=series_label,
+    )
+
+    st.image(png_bytes, use_container_width=True)
+
+    st.download_button(
+        label="📥 Télécharger l'affiche PNG",
+        data=png_bytes,
+        file_name=f"kompo_ffl_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.png",
+        mime="image/png",
+        type="primary",
+        use_container_width=True,
+        key="btn_dl_popup_png",
+    )
+
+    st.divider()
+    st.markdown("#### 📋 Liste des 2 équipes")
+
+    t1_list = [p["Nom"] for p in team1]
+    t2_list = [p["Nom"] for p in team2]
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**🔵 ÉQUIPE 1**")
+        st.markdown("\n".join([f"- {n}" for n in t1_list]) or "_Aucun joueur_")
+    with c2:
+        st.markdown("**🔴 ÉQUIPE 2**")
+        st.markdown("\n".join([f"- {n}" for n in t2_list]) or "_Aucun joueur_")
+
+    whatsapp_txt = (
+        "⚽ *COMPO SOCCER FFL*\n\n"
+        "🔵 *ÉQUIPE 1 :*\n"
+        + "\n".join([f"- {n}" for n in t1_list])
+        + "\n\n🔴 *ÉQUIPE 2 :*\n"
+        + "\n".join([f"- {n}" for n in t2_list])
+    )
+    st.text_area("Texte prêt à copier pour WhatsApp :", value=whatsapp_txt, height=175, key="popup_wa_copy_txt")
+
+
 top_bar_l, top_bar_r = st.columns([5, 1.2])
 with top_bar_l:
     st.title("⚽ Soccer FFL Kompo")
@@ -1159,17 +1422,35 @@ with tab_match:
         cols_per_row=5,
     )
 
-    if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", key="btn_balance_teams"):
-        if not pool:
-            st.warning("Valide d'abord la sélection des joueurs avant de générer le match.")
-        else:
-            t1, t2 = _balance_teams(pool)
-            st.session_state["team1_comp"] = t1
-            st.session_state["team2_comp"] = t2
-            st.session_state["match_generated_ready"] = True
+    gen_c1, gen_c2 = st.columns([2, 1.3])
+    with gen_c1:
+        if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", use_container_width=True, key="btn_balance_teams"):
+            if not pool:
+                st.warning("Valide d'abord la sélection des joueurs avant de générer le match.")
+            else:
+                t1, t2 = _balance_teams(pool)
+                st.session_state["team1_comp"] = t1
+                st.session_state["team2_comp"] = t2
+                st.session_state["match_generated_ready"] = True
+                st.session_state["open_convoc_popup"] = True
+    with gen_c2:
+        if st.session_state.get("team1_comp") or st.session_state.get("team2_comp"):
+            if st.button("🖼️ Ouvrir la pop-up Kompo", use_container_width=True, key="btn_reopen_convoc_popup"):
+                st.session_state["open_convoc_popup"] = True
 
     t1 = st.session_state.get("team1_comp", [])
     t2 = st.session_state.get("team2_comp", [])
+
+    if st.session_state.pop("open_convoc_popup", False) and (t1 or t2):
+        _show_convocation_popup(
+            team1=t1,
+            team2=t2,
+            photo_index=photos_file_index,
+            photo_cfg=match_photo_cfg,
+            selected_font_file=st.session_state["ui_font_file"],
+            series_label=cur_series_match,
+        )
+
     s1 = _compute_team_stats(t1)
     s2 = _compute_team_stats(t2)
 
