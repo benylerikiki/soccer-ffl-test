@@ -46,6 +46,11 @@ PHOTOS_DIRS = ["photo_joueur", "photos", "images", "joueurs", "."]
 CARD_DIRS = ["carte_fut", "cards_fut", "."]
 DEFAULT_FONT_FILENAME = "Dusha-FIFA WorldCup 2018.ttf"
 
+DEFAULT_NAME_SIZE_PX = 18.0
+DEFAULT_NAME_X_PCT = 50.0
+DEFAULT_NAME_Y_PCT = 84.0
+DEFAULT_PITCH_CARD_SIZE_PCT = 9.0  # Réduit de 33% par rapport à 13.5%
+
 INTRO_CANDIDATES = [
     "Intro.jpeg",
     "Intro.jpg",
@@ -90,13 +95,16 @@ def _find_sqlite_db_path() -> str:
 
 
 def _ensure_cards_tables_schema(db_file: str):
-    """Garantit que cartes_config et generation_config possèdent toutes les colonnes attendues."""
+    """Garantit que cartes_config et generation_config possèdent toutes les colonnes photo + nom joueur."""
     expected_cols = {
-        "Carte": "TEXT",
-        "Génération": "TEXT",
-        "Taille (%)": "REAL",
-        "Pos_X (%)": "REAL",
-        "Pos_Y (%)": "REAL",
+        "Carte": ("TEXT", None),
+        "Génération": ("TEXT", None),
+        "Taille (%)": ("REAL", float(DEFAULT_PHOTO_SIZE_PCT)),
+        "Pos_X (%)": ("REAL", float(DEFAULT_PHOTO_X_PCT)),
+        "Pos_Y (%)": ("REAL", float(DEFAULT_PHOTO_Y_PCT)),
+        "Nom_Taille (px)": ("REAL", float(DEFAULT_NAME_SIZE_PX)),
+        "Nom_Pos_X (%)": ("REAL", float(DEFAULT_NAME_X_PCT)),
+        "Nom_Pos_Y (%)": ("REAL", float(DEFAULT_NAME_Y_PCT)),
     }
     try:
         with sqlite3.connect(db_file) as conn:
@@ -106,9 +114,11 @@ def _ensure_cards_tables_schema(db_file: str):
                 if tbl not in tables:
                     continue
                 existing = [r[1] for r in cur.execute(f"PRAGMA table_info({tbl})").fetchall()]
-                for col_name, col_type in expected_cols.items():
+                for col_name, (col_type, def_val) in expected_cols.items():
                     if col_name not in existing:
                         cur.execute(f'ALTER TABLE {tbl} ADD COLUMN "{col_name}" {col_type}')
+                        if def_val is not None:
+                            cur.execute(f'UPDATE {tbl} SET "{col_name}" = ? WHERE "{col_name}" IS NULL', (def_val,))
                 if "Carte" in existing and "Génération" not in existing:
                     cur.execute(f'UPDATE {tbl} SET "Génération" = "Carte" WHERE "Génération" IS NULL')
                 if "Génération" in existing and "Carte" not in existing:
@@ -217,6 +227,14 @@ def _slug_name(txt: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", _normalize_token(txt)).strip("_")
 
 
+def _clamp_gk_score(val) -> int:
+    try:
+        num = int(round(float(str(val).replace(",", ".").strip())))
+    except Exception:
+        num = text_to_score(val)
+    return 1 if num >= 1 else 0
+
+
 # ==============================================================================
 # CACHES DONNÉES, MÉDIAS & POLICES
 # ==============================================================================
@@ -321,11 +339,16 @@ def _import_players_from_local_excel() -> tuple[bool, str]:
                 if raw.empty:
                     continue
 
-                for col_num in ["Attaque", "Défense", "Gardien", "Collectif"]:
+                for col_num in ["Attaque", "Défense", "Collectif"]:
                     if col_num in raw.columns:
                         raw[col_num] = raw[col_num].apply(lambda v: text_to_score(v))
                     else:
-                        raw[col_num] = 1 if col_num == "Gardien" else 5
+                        raw[col_num] = 5
+
+                if "Gardien" in raw.columns:
+                    raw["Gardien"] = raw["Gardien"].apply(_clamp_gk_score)
+                else:
+                    raw["Gardien"] = 0
 
                 if "Note Globale" in raw.columns:
                     raw["Note Globale"] = raw["Note Globale"].apply(lambda v: text_to_score(v))
@@ -450,11 +473,16 @@ def _import_jokers_from_local_excel() -> tuple[bool, str]:
                 if raw.empty:
                     continue
 
-                for col_num in ["Attaque", "Défense", "Gardien", "Collectif"]:
+                for col_num in ["Attaque", "Défense", "Collectif"]:
                     if col_num in raw.columns:
                         raw[col_num] = raw[col_num].apply(lambda v: text_to_score(v))
                     else:
-                        raw[col_num] = 1 if col_num == "Gardien" else 5
+                        raw[col_num] = 5
+
+                if "Gardien" in raw.columns:
+                    raw["Gardien"] = raw["Gardien"].apply(_clamp_gk_score)
+                else:
+                    raw["Gardien"] = 0
 
                 if "Note Globale" in raw.columns:
                     raw["Note Globale"] = raw["Note Globale"].apply(lambda v: text_to_score(v))
@@ -487,6 +515,52 @@ def _import_jokers_from_local_excel() -> tuple[bool, str]:
     return False, f"Échec de l'import de `database_jokers.xlsx`. Détail : {last_err or 'feuille vide'}"
 
 
+def _persist_cards_config_full(df_to_save: pd.DataFrame):
+    """Enregistre la configuration complète (Photo + Nom joueur) dans SQLite."""
+    db_file = _find_sqlite_db_path()
+    _ensure_cards_tables_schema(db_file)
+
+    df = df_to_save.copy()
+    gen_col = "Génération" if "Génération" in df.columns else ("Carte" if "Carte" in df.columns else df.columns[0])
+    df["Génération"] = df[gen_col].fillna("").astype(str).str.strip()
+    df = df[df["Génération"] != ""].copy()
+    df["Carte"] = df["Génération"]
+
+    num_defaults = {
+        "Taille (%)": float(DEFAULT_PHOTO_SIZE_PCT),
+        "Pos_X (%)": float(DEFAULT_PHOTO_X_PCT),
+        "Pos_Y (%)": float(DEFAULT_PHOTO_Y_PCT),
+        "Nom_Taille (px)": float(DEFAULT_NAME_SIZE_PX),
+        "Nom_Pos_X (%)": float(DEFAULT_NAME_X_PCT),
+        "Nom_Pos_Y (%)": float(DEFAULT_NAME_Y_PCT),
+    }
+    for cname, def_v in num_defaults.items():
+        if cname not in df.columns:
+            df[cname] = def_v
+        else:
+            df[cname] = pd.to_numeric(df[cname].astype(str).str.replace(",", "."), errors="coerce").fillna(def_v)
+
+    ordered_cols = [
+        "Carte",
+        "Génération",
+        "Taille (%)",
+        "Pos_X (%)",
+        "Pos_Y (%)",
+        "Nom_Taille (px)",
+        "Nom_Pos_X (%)",
+        "Nom_Pos_Y (%)",
+    ]
+    clean = df[ordered_cols].drop_duplicates(subset=["Génération"], keep="last").reset_index(drop=True)
+
+    with sqlite3.connect(db_file) as conn:
+        clean.to_sql("cartes_config", conn, if_exists="replace", index=False)
+        clean[["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)", "Nom_Taille (px)", "Nom_Pos_X (%)", "Nom_Pos_Y (%)"]].to_sql(
+            "generation_config", conn, if_exists="replace", index=False
+        )
+
+    _invalidate_data_caches()
+
+
 def _repair_and_import_cards_config() -> tuple[bool, str]:
     """Répare le schéma SQLite (cartes_config & generation_config) puis importe database_cartes_config.xlsx."""
     db_file = _find_sqlite_db_path()
@@ -509,6 +583,12 @@ def _repair_and_import_cards_config() -> tuple[bool, str]:
                 nc = _normalize_token(str(c)).strip()
                 if nc in ("generation", "carte", "serie", "card"):
                     col_rename[c] = "Génération"
+                elif "nom" in nc and ("taille" in nc or "size" in nc):
+                    col_rename[c] = "Nom_Taille (px)"
+                elif "nom" in nc and ("pos x" in nc or nc.endswith("x")):
+                    col_rename[c] = "Nom_Pos_X (%)"
+                elif "nom" in nc and ("pos y" in nc or nc.endswith("y")):
+                    col_rename[c] = "Nom_Pos_Y (%)"
                 elif "taille" in nc or "size" in nc:
                     col_rename[c] = "Taille (%)"
                 elif "pos x" in nc or nc == "x":
@@ -519,32 +599,9 @@ def _repair_and_import_cards_config() -> tuple[bool, str]:
 
             if "Génération" not in raw.columns:
                 raw["Génération"] = raw.iloc[:, 0].astype(str)
-            if "Taille (%)" not in raw.columns:
-                raw["Taille (%)"] = float(DEFAULT_PHOTO_SIZE_PCT)
-            if "Pos_X (%)" not in raw.columns:
-                raw["Pos_X (%)"] = float(DEFAULT_PHOTO_X_PCT)
-            if "Pos_Y (%)" not in raw.columns:
-                raw["Pos_Y (%)"] = float(DEFAULT_PHOTO_Y_PCT)
 
-            raw["Génération"] = raw["Génération"].fillna("").astype(str).str.strip()
-            raw = raw[raw["Génération"] != ""].copy()
-
-            cards_df = pd.DataFrame({
-                "Carte": raw["Génération"],
-                "Génération": raw["Génération"],
-                "Taille (%)": pd.to_numeric(raw["Taille (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_SIZE_PCT)),
-                "Pos_X (%)": pd.to_numeric(raw["Pos_X (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_X_PCT)),
-                "Pos_Y (%)": pd.to_numeric(raw["Pos_Y (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_Y_PCT)),
-            })
-
-            with sqlite3.connect(db_file) as conn:
-                cards_df.to_sql("cartes_config", conn, if_exists="replace", index=False)
-                cards_df[["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]].to_sql(
-                    "generation_config", conn, if_exists="replace", index=False
-                )
-
-            _invalidate_data_caches()
-            return True, f"Configuration des cartes importée depuis `{fpath}` ({len(cards_df)} ligne(s))."
+            _persist_cards_config_full(raw)
+            return True, f"Configuration des cartes importée depuis `{fpath}` ({len(raw)} ligne(s))."
         except Exception as exc:
             return False, f"Erreur lors de l'import de `{fpath}` : {exc}"
 
@@ -717,8 +774,15 @@ def _scan_card_images(_sig: tuple = ()) -> dict[str, str]:
     return found
 
 
-def _resolve_card_bg_src(series_label: str, card_images_map: dict[str, str]) -> str:
+def _resolve_card_bg_src(series_label: str, card_images_map: dict[str, str], is_joker: bool = False) -> str:
     s = str(series_label or "card").strip().lower()
+
+    # Dans la génération classique ("card"), un joker utilise card_yellow.png
+    if is_joker and s == "card":
+        for jk_cand in ("card_yellow", "card_yellow.png"):
+            if jk_cand in card_images_map:
+                return card_images_map[jk_cand]
+
     candidates = [
         s,
         f"{s}.png",
@@ -748,6 +812,9 @@ def _get_card_photo_placement(series_label: str, cards_cfg_df: pd.DataFrame) -> 
         "size_pct": float(DEFAULT_PHOTO_SIZE_PCT),
         "x_pct": float(DEFAULT_PHOTO_X_PCT),
         "y_pct": float(DEFAULT_PHOTO_Y_PCT),
+        "name_size_px": float(DEFAULT_NAME_SIZE_PX),
+        "name_x_pct": float(DEFAULT_NAME_X_PCT),
+        "name_y_pct": float(DEFAULT_NAME_Y_PCT),
     }
     if cards_cfg_df is None or cards_cfg_df.empty:
         return default_cfg
@@ -782,6 +849,9 @@ def _get_card_photo_placement(series_label: str, cards_cfg_df: pd.DataFrame) -> 
         "size_pct": _pick_num(["Taille (%)", "Taille", "Photo_Taille", "size_pct"], float(DEFAULT_PHOTO_SIZE_PCT)),
         "x_pct": _pick_num(["Pos_X (%)", "Pos_X", "Photo_X", "x_pct"], float(DEFAULT_PHOTO_X_PCT)),
         "y_pct": _pick_num(["Pos_Y (%)", "Pos_Y", "Photo_Y", "y_pct"], float(DEFAULT_PHOTO_Y_PCT)),
+        "name_size_px": _pick_num(["Nom_Taille (px)", "Nom_Taille", "name_size_px"], float(DEFAULT_NAME_SIZE_PX)),
+        "name_x_pct": _pick_num(["Nom_Pos_X (%)", "Nom_Pos_X", "name_x_pct"], float(DEFAULT_NAME_X_PCT)),
+        "name_y_pct": _pick_num(["Nom_Pos_Y (%)", "Nom_Pos_Y", "name_y_pct"], float(DEFAULT_NAME_Y_PCT)),
     }
 
 
@@ -814,7 +884,7 @@ def _apply_local_font_theme(
     card_title_px: int,
 ):
     faces_css, active_family = _get_font_face_css(fonts_catalog, selected_font_file)
-    name_px = max(16, int(round(card_title_px * 1.45)))
+    name_px = max(10, int(round(card_title_px * 1.15)))
     css_block = (
         "<style>"
         f"{faces_css}"
@@ -949,7 +1019,7 @@ def _compute_team_stats(team_players: list[dict]) -> tuple[int, int, int, int]:
         return (0, 0, 0, 0)
     att = round(sum(p["Attaque"] for p in team_players) / len(team_players))
     dfn = round(sum(p["Défense"] for p in team_players) / len(team_players))
-    gk = round(sum(p["Gardien"] for p in team_players) / len(team_players))
+    gk = sum(1 for p in team_players if int(p.get("Gardien", 0)) >= 1)
     col = round(sum(p["Collectif"] for p in team_players) / len(team_players))
     return (int(att), int(dfn), int(gk), int(col))
 
@@ -970,7 +1040,7 @@ def _balance_teams(pool: list[dict], tries: int = 300) -> tuple[list[dict], list
         t2 = shuffled[half:]
         s1 = _compute_team_stats(t1)
         s2 = _compute_team_stats(t2)
-        diff = abs(s1[0] - s2[0]) + abs(s1[1] - s2[1]) + abs(s1[2] - s2[2]) + abs(s1[3] - s2[3])
+        diff = abs(s1[0] - s2[0]) + abs(s1[1] - s2[1]) + abs(s1[2] - s2[2]) * 2 + abs(s1[3] - s2[3])
         if diff < best_diff:
             best_diff = diff
             best_t1, best_t2 = t1, t2
@@ -988,17 +1058,25 @@ def _build_raw_card_html(
     font_px: int = 12,
     extra_style: str = "",
 ) -> str:
-    card_bg_src = _resolve_card_bg_src(series_label, card_images_map)
+    nom_raw = str(player_data.get("Nom", "")).strip()
+    is_joker = bool(player_data.get("IsJoker", False)) or nom_raw.lower().startswith("joker")
+    card_bg_src = _resolve_card_bg_src(series_label, card_images_map, is_joker=is_joker)
     photo_src = player_data.get("_PhotoDataUrl") or _get_photo_data_url(
         player_data.get("Photo", ""),
-        player_data.get("Nom", ""),
+        nom_raw,
         photo_index,
     )
 
     p_size = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
     p_x = float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))
     p_y = float(photo_cfg.get("y_pct", DEFAULT_PHOTO_Y_PCT))
-    name_px = max(16, int(round(font_px * 1.45)))
+
+    cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
+    # Ajustement proportionnel à la réduction de 33% de largeur des cartes
+    scale_factor = (float(font_px) / 12.0) * 0.72 if font_px else 0.72
+    name_px = max(7, int(round(cfg_name_px * scale_factor)))
+    name_x = float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))
+    name_y = float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))
 
     bg_img_html = (
         f"<img src='{card_bg_src}' alt='{series_label}' "
@@ -1008,7 +1086,7 @@ def _build_raw_card_html(
     )
 
     photo_html = (
-        f"<img src='{photo_src}' alt='{player_data.get('Nom', '')}' "
+        f"<img src='{photo_src}' alt='{nom_raw}' "
         f"style='position:absolute;left:{p_x}%;top:{p_y}%;width:{p_size}%;height:auto;"
         "max-height:60%;object-fit:contain;transform:translate(-50%,-50%);z-index:2;pointer-events:none;' />"
         if photo_src
@@ -1016,10 +1094,10 @@ def _build_raw_card_html(
     )
 
     name_html = (
-        f"<div class='ffl-raw-card-name' style='position:absolute;left:50%;bottom:13%;transform:translateX(-50%);"
-        f"width:90%;text-align:center;z-index:3;font-weight:800;font-size:{name_px}px;line-height:1.1;"
+        f"<div class='ffl-raw-card-name' style='position:absolute;left:{name_x}%;top:{name_y}%;transform:translate(-50%,-50%);"
+        f"width:92%;text-align:center;z-index:3;font-weight:800;font-size:{name_px}px;line-height:1.1;"
         f"color:#ffffff;text-shadow:0 2px 4px rgba(0,0,0,0.95);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;'>"
-        f"{player_data.get('Nom', '')}</div>"
+        f"{nom_raw}</div>"
     )
 
     return (
@@ -1039,13 +1117,14 @@ def _render_players_card_preview(
     photo_cfg: dict,
     photo_index: dict[str, str],
     font_px: int = 12,
-    cols_per_row: int = 5,
+    cols_per_row: int = 7,
 ):
     if not players_list:
         st.info("Coche les joueurs/jokers dans la liste ci-dessus puis clique sur « ✅ Valider la sélection » pour charger leurs cartes.")
         return
 
-    cols = st.columns(min(cols_per_row, len(players_list)))
+    num_cols = max(cols_per_row, min(cols_per_row, len(players_list)))
+    cols = st.columns(num_cols)
     for idx, p in enumerate(players_list):
         card_html = _build_raw_card_html(
             player_data=p,
@@ -1054,6 +1133,7 @@ def _render_players_card_preview(
             photo_cfg=photo_cfg,
             photo_index=photo_index,
             font_px=font_px,
+            extra_style="max-width:165px;margin:0 auto;",
         )
         with cols[idx % len(cols)]:
             st.markdown(card_html, unsafe_allow_html=True)
@@ -1203,7 +1283,7 @@ def _normalize_history_team_list(
                         continue
                     att = text_to_score(item.get("Attaque", 5))
                     dfn = text_to_score(item.get("Défense", 5))
-                    gk = text_to_score(item.get("Gardien", 1))
+                    gk = _clamp_gk_score(item.get("Gardien", 0))
                     col = text_to_score(item.get("Collectif", 5))
                     note = item.get("Note", round((att + dfn + col) / 3))
                     ph = str(item.get("Photo") or (p_lookup[nom].get("Photo", "") if nom in p_lookup else ""))
@@ -1232,11 +1312,11 @@ def _normalize_history_team_list(
             r = p_lookup[nom]
             att = int(r["Attaque"])
             dfn = int(r["Défense"])
-            gk = int(r["Gardien"])
+            gk = _clamp_gk_score(r["Gardien"])
             col = int(r["Collectif"])
             ph = str(r.get("Photo", "") or "")
         else:
-            att, dfn, gk, col, ph = 5, 5, 1, 5, ""
+            att, dfn, gk, col, ph = 5, 5, 0, 5, ""
         fallback.append({
             "Nom": nom,
             "Attaque": att,
@@ -1265,7 +1345,7 @@ def _load_pil_font(font_filename: str, size: int) -> ImageFont.FreeTypeFont | Im
     for path in candidates:
         if path and os.path.isfile(path):
             try:
-                return ImageFont.truetype(path, size=size)
+                return ImageFont.truetype(path, size=max(7, int(size)))
             except Exception:
                 continue
     return ImageFont.load_default()
@@ -1275,8 +1355,8 @@ def _find_card_template_path(kind: str, series_label: str = "card") -> str:
     s = str(series_label or "card").strip().lower()
     if kind == "joker":
         names = [
-            "card_joker.png", "joker.png", "card_white.png", "card_gold.png",
-            "fut-icon.png", "icon.png", "card_special.png",
+            "card_yellow.png", "card_joker.png", "joker.png", "card_gold.png",
+            "card_white.png", "fut-icon.png", "icon.png", "card_special.png",
         ]
     elif kind == "t2":
         names = [
@@ -1304,7 +1384,7 @@ def _create_fallback_card_pil(w: int, h: int, kind: str) -> Image.Image:
     draw = ImageDraw.Draw(card, "RGBA")
 
     if kind == "joker":
-        top_c, bot_c, border_c = (242, 242, 245), (205, 178, 110), (218, 185, 105, 255)
+        top_c, bot_c, border_c = (250, 215, 55), (205, 145, 15), (255, 240, 145, 255)
     elif kind == "t2":
         top_c, bot_c, border_c = (245, 95, 20), (145, 18, 35), (255, 185, 70, 255)
     else:
@@ -1330,7 +1410,7 @@ def _create_fallback_card_pil(w: int, h: int, kind: str) -> Image.Image:
     mask = Image.new("L", (w, h), 0)
     ImageDraw.Draw(mask).polygon(shield, fill=255)
     card.paste(grad, (0, 0), mask)
-    draw.polygon(shield, outline=border_c, width=max(3, w // 45))
+    draw.polygon(shield, outline=border_c, width=max(2, w // 45))
     return card
 
 
@@ -1386,10 +1466,15 @@ def _generate_standard_pitch_match_png(
         (0.590, 0.715),
     ]
 
-    card_w, card_h = 176, 242
+    # Largeur réduite de 33% (176 -> 118 px) avec conservation exacte des proportions (118 x 162)
+    card_w, card_h = 118, 162
     p_size_pct = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
     p_x_pct = float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))
     p_y_pct = float(photo_cfg.get("y_pct", DEFAULT_PHOTO_Y_PCT))
+
+    cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
+    name_x_pct = float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))
+    name_y_pct = float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))
 
     def _paste_player_card(player: dict, cx_norm: float, cy_norm: float, team_kind: str):
         nom_raw = str(player.get("Nom", "")).strip()
@@ -1406,10 +1491,10 @@ def _generate_standard_pitch_match_png(
         if loc and os.path.isfile(loc):
             try:
                 p_img = Image.open(loc).convert("RGBA")
-                target_pw = max(24, int(card_w * (p_size_pct / 100.0)))
+                target_pw = max(16, int(card_w * (p_size_pct / 100.0)))
                 ratio = target_pw / max(1, p_img.width)
-                target_ph = min(int(card_h * 0.58), max(24, int(p_img.height * ratio)))
-                target_pw = max(24, int(p_img.width * (target_ph / max(1, p_img.height))))
+                target_ph = min(int(card_h * 0.58), max(16, int(p_img.height * ratio)))
+                target_pw = max(16, int(p_img.width * (target_ph / max(1, p_img.height))))
                 p_img = p_img.resize((target_pw, target_ph), Image.Resampling.LANCZOS)
                 px = int(card_w * (p_x_pct / 100.0) - target_pw / 2)
                 py = int(card_h * (p_y_pct / 100.0) - target_ph / 2)
@@ -1419,12 +1504,16 @@ def _generate_standard_pitch_match_png(
 
         cdraw = ImageDraw.Draw(card_img, "RGBA")
         display_name = nom_raw.upper()
-        name_font = _load_pil_font(selected_font_file, size=21 if len(display_name) <= 9 else 18)
+        base_pil_sz = max(8, int(round(cfg_name_px * 0.78)))
+        name_font = _load_pil_font(selected_font_file, size=base_pil_sz if len(display_name) <= 10 else max(7, base_pil_sz - 2))
 
-        if is_joker and " " in display_name:
+        tx = card_w * (name_x_pct / 100.0)
+        ty = card_h * (name_y_pct / 100.0)
+
+        if is_joker and " " in display_name and len(display_name) > 10:
             parts = display_name.split(" ", 1)
             cdraw.text(
-                (card_w / 2, card_h * 0.78),
+                (tx, ty - 7),
                 parts[0],
                 fill=(255, 255, 255, 255),
                 font=name_font,
@@ -1433,7 +1522,7 @@ def _generate_standard_pitch_match_png(
                 stroke_fill=(20, 20, 20, 255),
             )
             cdraw.text(
-                (card_w / 2, card_h * 0.86),
+                (tx, ty + 7),
                 parts[1],
                 fill=(255, 255, 255, 255),
                 font=name_font,
@@ -1443,7 +1532,7 @@ def _generate_standard_pitch_match_png(
             )
         else:
             cdraw.text(
-                (card_w / 2, card_h * 0.835),
+                (tx, ty),
                 display_name,
                 fill=(255, 255, 255, 255),
                 font=name_font,
@@ -1530,7 +1619,7 @@ def _show_add_player_popup():
         c1, c2 = st.columns(2)
         with c1:
             p_att = st.slider("Attaque", 1, 10, 6)
-            p_gk = st.slider("Gardien", 1, 10, 3)
+            p_gk = st.radio("Gardien (0 = Non, 1 = Oui)", options=[0, 1], index=0, horizontal=True)
         with c2:
             p_def = st.slider("Défense", 1, 10, 6)
             p_col = st.slider("Collectif", 1, 10, 6)
@@ -1568,7 +1657,7 @@ def _show_add_player_popup():
                 "Note Globale": note_glob,
                 "Attaque": int(p_att),
                 "Défense": int(p_def),
-                "Gardien": int(p_gk),
+                "Gardien": _clamp_gk_score(p_gk),
                 "Collectif": int(p_col),
                 "Photo": photo_saved_name,
             }])
@@ -1596,7 +1685,7 @@ def _show_add_joker_popup(players_list: list[str]):
         c1, c2 = st.columns(2)
         with c1:
             j_att = st.slider("Attaque", 1, 10, 6)
-            j_gk = st.slider("Gardien", 1, 10, 2)
+            j_gk = st.radio("Gardien (0 = Non, 1 = Oui)", options=[0, 1], index=0, horizontal=True)
         with c2:
             j_def = st.slider("Défense", 1, 10, 6)
             j_col = st.slider("Collectif", 1, 10, 6)
@@ -1637,7 +1726,7 @@ def _show_add_joker_popup(players_list: list[str]):
                 "Note Globale": note_glob,
                 "Attaque": int(j_att),
                 "Défense": int(j_def),
-                "Gardien": int(j_gk),
+                "Gardien": _clamp_gk_score(j_gk),
                 "Collectif": int(j_col),
                 "Photo": photo_saved_name,
             }])
@@ -1806,7 +1895,7 @@ def _build_pool_from_names(
                     "Nom": pname,
                     "Attaque": 5,
                     "Défense": 5,
-                    "Gardien": 1,
+                    "Gardien": 0,
                     "Collectif": 5,
                     "Note": 5,
                     "Photo": "",
@@ -1820,7 +1909,7 @@ def _build_pool_from_names(
         mod = state_map.get(st_choice, {"Attaque": 0, "Défense": 0, "Gardien": 0, "Collectif": 0})
         att = max(1, min(10, int(row["Attaque"]) + mod["Attaque"]))
         dfn = max(1, min(10, int(row["Défense"]) + mod["Défense"]))
-        gk = max(1, min(10, int(row["Gardien"]) + mod["Gardien"]))
+        gk = _clamp_gk_score(int(row["Gardien"]) + mod["Gardien"])
         col = max(1, min(10, int(row["Collectif"]) + mod["Collectif"]))
         note = round((att + dfn + col) / 3)
         ph = str(row.get("Photo", "") or "")
@@ -2066,7 +2155,7 @@ with tab_match:
         photo_cfg=match_photo_cfg,
         photo_index=photos_file_index,
         font_px=int(st.session_state["ui_card_font_px"]),
-        cols_per_row=5,
+        cols_per_row=7,
     )
 
     gen_c1, gen_c2 = st.columns([2, 1.3])
@@ -2111,7 +2200,7 @@ with tab_match:
 
     if chosen_match_field and (t1 or t2):
         fp_match = fp_df[fp_df["field_name"] == chosen_match_field]
-        m_size = float(fp_match["card_size_pct"].iloc[0]) if not fp_match.empty else 13.5
+        m_size = float(fp_match["card_size_pct"].iloc[0]) if not fp_match.empty else DEFAULT_PITCH_CARD_SIZE_PCT
         m_pos = {}
         if not fp_match.empty:
             try:
@@ -2156,6 +2245,16 @@ with tab_match:
 # ==============================================================================
 # ONGLET 2 : JOUEURS
 # ==============================================================================
+gk_col_cfg = {
+    "Gardien": st.column_config.NumberColumn(
+        "Gardien",
+        help="0 = Joueur de champ, 1 = Gardien",
+        min_value=0,
+        max_value=1,
+        step=1,
+    )
+}
+
 with tab_players:
     st.subheader("👥 Base des Joueurs")
     pl_c1, pl_c2, pl_c3 = st.columns([1.5, 1.8, 2.7])
@@ -2177,10 +2276,13 @@ with tab_players:
     edited_players = st.data_editor(
         players_df,
         num_rows="dynamic",
+        column_config=gk_col_cfg,
         width="stretch",
         key="players_editor",
     )
     if st.button("💾 Sauvegarder les joueurs", key="btn_save_players"):
+        if "Gardien" in edited_players.columns:
+            edited_players["Gardien"] = edited_players["Gardien"].apply(_clamp_gk_score)
         save_players_df(edited_players)
         _invalidate_data_caches()
         st.success("Joueurs enregistrés dans la BDD.")
@@ -2209,10 +2311,13 @@ with tab_jokers:
     edited_jokers = st.data_editor(
         jokers_df,
         num_rows="dynamic",
+        column_config=gk_col_cfg,
         width="stretch",
         key="jokers_editor",
     )
     if st.button("💾 Sauvegarder les jokers", key="btn_save_jokers"):
+        if "Gardien" in edited_jokers.columns:
+            edited_jokers["Gardien"] = edited_jokers["Gardien"].apply(_clamp_gk_score)
         _ensure_jokers_table_schema(_find_sqlite_db_path())
         save_jokers_df(edited_jokers)
         _invalidate_data_caches()
@@ -2244,8 +2349,8 @@ with tab_calib:
 
     sub_t1, sub_t2, sub_t3 = st.tabs([
         "🏟️ Terrain & Positions 3D",
-        "🃏 Config Cartes (database_cartes_config.xlsx)",
-        "🔤 Police (/fonts) & Style Cartes",
+        "🃏 Config Cartes & Nom Joueur (Calibrage visuel)",
+        "🔤 Police (/fonts) & Style Global",
     ])
 
     with sub_t1:
@@ -2315,7 +2420,7 @@ with tab_calib:
                         st.rerun()
 
             fp_sub = fp_df[fp_df["field_name"] == selected_key]
-            base_sz_def = float(fp_sub["card_size_pct"].iloc[0]) if not fp_sub.empty else 13.5
+            base_sz_def = float(fp_sub["card_size_pct"].iloc[0]) if not fp_sub.empty else DEFAULT_PITCH_CARD_SIZE_PCT
             saved_map = {}
             if not fp_sub.empty:
                 try:
@@ -2436,7 +2541,201 @@ with tab_calib:
                     st.rerun()
 
     with sub_t2:
-        st.caption("Positionnement photo dans la carte (`Taille (%)`, `Pos_X (%)`, `Pos_Y (%)`) pour chaque génération (`card`, `fc-26`, `fc-27`, `fut-20`..`fut-25`).")
+        st.caption(
+            "Calibre visuellement la **photo** et le **nom du joueur** (en utilisant automatiquement le nom le plus long de la BDD) "
+            "pour une carte en particulier ou pour toutes les générations."
+        )
+
+        all_registered_names = [n.strip() for n in (player_names + joker_names) if str(n).strip()]
+        longest_name_detected = max(all_registered_names, key=len) if all_registered_names else "Joker Alexandre"
+
+        top_cfg_c1, top_cfg_c2, top_cfg_c3 = st.columns([1.6, 1.8, 1.6])
+        with top_cfg_c1:
+            calib_target_gen = st.selectbox(
+                "🃏 Carte / Génération à calibrer :",
+                options=series_choices,
+                key="calib_card_gen_select",
+            )
+        with top_cfg_c2:
+            test_name_options = [longest_name_detected] + [
+                n for n in sorted(all_registered_names, key=lambda x: (-len(x), x)) if n != longest_name_detected
+            ]
+            selected_sample_name = st.selectbox(
+                f"📏 Nom témoin (plus long : {longest_name_detected} — {len(longest_name_detected)} car.) :",
+                options=test_name_options,
+                key="calib_sample_player_name",
+            )
+        with top_cfg_c3:
+            custom_override_name = st.text_input(
+                "Ou saisir un nom test personnalisé :",
+                value="",
+                placeholder=longest_name_detected,
+                key="calib_custom_sample_name",
+            )
+
+        preview_display_name = custom_override_name.strip() or selected_sample_name
+        cur_gen_cfg = _get_card_photo_placement(calib_target_gen, cards_cfg_df)
+
+        vis_col, ctrl_col = st.columns([1.15, 1.85])
+        with ctrl_col:
+            st.markdown("##### 🖼️ Réglage Photo joueur")
+            ph_c1, ph_c2, ph_c3 = st.columns(3)
+            with ph_c1:
+                cfg_ph_size = st.slider(
+                    "Taille photo (%)",
+                    min_value=30.0,
+                    max_value=110.0,
+                    value=float(max(30.0, min(110.0, cur_gen_cfg["size_pct"]))),
+                    step=1.0,
+                    key=f"cfg_ph_size_{calib_target_gen}",
+                )
+            with ph_c2:
+                cfg_ph_x = st.slider(
+                    "Photo Pos X (%)",
+                    min_value=10.0,
+                    max_value=90.0,
+                    value=float(max(10.0, min(90.0, cur_gen_cfg["x_pct"]))),
+                    step=0.5,
+                    key=f"cfg_ph_x_{calib_target_gen}",
+                )
+            with ph_c3:
+                cfg_ph_y = st.slider(
+                    "Photo Pos Y (%)",
+                    min_value=10.0,
+                    max_value=80.0,
+                    value=float(max(10.0, min(80.0, cur_gen_cfg["y_pct"]))),
+                    step=0.5,
+                    key=f"cfg_ph_y_{calib_target_gen}",
+                )
+
+            st.markdown("##### ✍️ Réglage Texte (Nom du joueur / joker)")
+            nm_c1, nm_c2, nm_c3 = st.columns(3)
+            with nm_c1:
+                cfg_nm_size = st.slider(
+                    "Taille nom (px)",
+                    min_value=8.0,
+                    max_value=36.0,
+                    value=float(max(8.0, min(36.0, cur_gen_cfg["name_size_px"]))),
+                    step=0.5,
+                    key=f"cfg_nm_size_{calib_target_gen}",
+                )
+            with nm_c2:
+                cfg_nm_x = st.slider(
+                    "Nom Pos X (%)",
+                    min_value=10.0,
+                    max_value=90.0,
+                    value=float(max(10.0, min(90.0, cur_gen_cfg["name_x_pct"]))),
+                    step=0.5,
+                    key=f"cfg_nm_x_{calib_target_gen}",
+                )
+            with nm_c3:
+                cfg_nm_y = st.slider(
+                    "Nom Pos Y (%)",
+                    min_value=50.0,
+                    max_value=98.0,
+                    value=float(max(50.0, min(98.0, cur_gen_cfg["name_y_pct"]))),
+                    step=0.5,
+                    key=f"cfg_nm_y_{calib_target_gen}",
+                )
+
+            live_cfg = {
+                "size_pct": cfg_ph_size,
+                "x_pct": cfg_ph_x,
+                "y_pct": cfg_ph_y,
+                "name_size_px": cfg_nm_size,
+                "name_x_pct": cfg_nm_x,
+                "name_y_pct": cfg_nm_y,
+            }
+
+            act_g1, act_g2 = st.columns(2)
+            with act_g1:
+                if st.button(
+                    f"💾 Enregistrer pour « {calib_target_gen} »",
+                    type="primary",
+                    use_container_width=True,
+                    key="btn_save_single_gen_cfg",
+                ):
+                    base_table = cards_cfg_df.copy() if cards_cfg_df is not None else pd.DataFrame()
+                    if base_table.empty:
+                        base_table = pd.DataFrame({"Génération": series_choices})
+                    gen_col_name = "Génération" if "Génération" in base_table.columns else ("Carte" if "Carte" in base_table.columns else "Génération")
+                    if gen_col_name not in base_table.columns:
+                        base_table[gen_col_name] = series_choices
+
+                    mask = base_table[gen_col_name].astype(str).str.strip().str.lower() == calib_target_gen.strip().lower()
+                    if not mask.any():
+                        new_line = pd.DataFrame([{
+                            gen_col_name: calib_target_gen,
+                            "Taille (%)": cfg_ph_size,
+                            "Pos_X (%)": cfg_ph_x,
+                            "Pos_Y (%)": cfg_ph_y,
+                            "Nom_Taille (px)": cfg_nm_size,
+                            "Nom_Pos_X (%)": cfg_nm_x,
+                            "Nom_Pos_Y (%)": cfg_nm_y,
+                        }])
+                        base_table = pd.concat([base_table, new_line], ignore_index=True)
+                    else:
+                        base_table.loc[mask, "Taille (%)"] = cfg_ph_size
+                        base_table.loc[mask, "Pos_X (%)"] = cfg_ph_x
+                        base_table.loc[mask, "Pos_Y (%)"] = cfg_ph_y
+                        base_table.loc[mask, "Nom_Taille (px)"] = cfg_nm_size
+                        base_table.loc[mask, "Nom_Pos_X (%)"] = cfg_nm_x
+                        base_table.loc[mask, "Nom_Pos_Y (%)"] = cfg_nm_y
+
+                    _persist_cards_config_full(base_table)
+                    st.success(f"Réglages enregistrés pour « {calib_target_gen} ».")
+                    st.rerun()
+
+            with act_g2:
+                if st.button(
+                    "🌐 Appliquer taille & pos. du NOM à TOUTES les cartes",
+                    use_container_width=True,
+                    key="btn_apply_name_all_gens",
+                ):
+                    base_table = cards_cfg_df.copy() if cards_cfg_df is not None else pd.DataFrame()
+                    gen_col_name = "Génération" if "Génération" in base_table.columns else ("Carte" if "Carte" in base_table.columns else "Génération")
+                    existing_gens = (
+                        [str(x).strip() for x in base_table[gen_col_name].tolist() if str(x).strip()]
+                        if not base_table.empty and gen_col_name in base_table.columns
+                        else []
+                    )
+                    all_gens = list(dict.fromkeys(series_choices + existing_gens))
+                    rows_all = []
+                    for g_item in all_gens:
+                        g_prev = _get_card_photo_placement(g_item, base_table)
+                        is_cur = g_item.lower() == calib_target_gen.lower()
+                        rows_all.append({
+                            "Génération": g_item,
+                            "Taille (%)": cfg_ph_size if is_cur else g_prev["size_pct"],
+                            "Pos_X (%)": cfg_ph_x if is_cur else g_prev["x_pct"],
+                            "Pos_Y (%)": cfg_ph_y if is_cur else g_prev["y_pct"],
+                            "Nom_Taille (px)": cfg_nm_size,
+                            "Nom_Pos_X (%)": cfg_nm_x,
+                            "Nom_Pos_Y (%)": cfg_nm_y,
+                        })
+                    _persist_cards_config_full(pd.DataFrame(rows_all))
+                    st.success("Taille et position du nom appliquées à TOUTES les générations de cartes.")
+                    st.rerun()
+
+        with vis_col:
+            st.markdown(f"##### Aperçu direct (`{calib_target_gen}`)")
+            sample_player_obj = {
+                "Nom": preview_display_name,
+                "Photo": "",
+                "_PhotoDataUrl": _get_photo_data_url("", preview_display_name, photos_file_index),
+            }
+            preview_card_html = _build_raw_card_html(
+                player_data=sample_player_obj,
+                series_label=calib_target_gen,
+                card_images_map=card_images_map,
+                photo_cfg=live_cfg,
+                photo_index=photos_file_index,
+                font_px=int(st.session_state["ui_card_font_px"]),
+                extra_style="max-width:165px;margin:0 auto;",
+            )
+            st.markdown(preview_card_html, unsafe_allow_html=True)
+
+        st.divider()
         if st.button("📥 Importer depuis database_cartes_config.xlsx", key="btn_imp_gen_excel"):
             ok, msg = _repair_and_import_cards_config()
             if ok:
@@ -2446,10 +2745,8 @@ with tab_calib:
                 st.error(msg)
 
         edited_cards_cfg = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_cfg_editor")
-        if st.button("💾 Sauvegarder config cartes", key="btn_save_cards_cfg"):
-            _ensure_cards_tables_schema(_find_sqlite_db_path())
-            save_cards_config_df(edited_cards_cfg)
-            _invalidate_data_caches()
+        if st.button("💾 Sauvegarder le tableau complet", key="btn_save_cards_cfg"):
+            _persist_cards_config_full(edited_cards_cfg)
             st.success("Configuration des cartes enregistrée.")
             st.rerun()
 
@@ -2460,17 +2757,17 @@ with tab_calib:
             _render_local_font_selectbox(widget_key="calib_w_font", label="Police du dossier /fonts :")
         with f_cols[1]:
             new_card_px = st.slider(
-                "Taille texte cartes (px) :",
-                min_value=9,
+                "Multiplicateur global taille texte cartes (12 = 100%) :",
+                min_value=8,
                 max_value=22,
                 value=int(st.session_state.get("ui_card_font_px", 12)),
                 step=1,
                 key="sld_card_font_px",
             )
 
-        if st.button("✨ Appliquer le style des cartes", type="primary", key="btn_apply_font_style"):
+        if st.button("✨ Appliquer le style global", type="primary", key="btn_apply_font_style"):
             st.session_state["ui_card_font_px"] = new_card_px
-            st.success("Style des cartes appliqué.")
+            st.success("Style global appliqué.")
             st.rerun()
 
 # ==============================================================================
@@ -2543,7 +2840,7 @@ with tab_history:
             photo_cfg=hist_photo_cfg,
             photo_index=photos_file_index,
             font_px=int(st.session_state["ui_card_font_px"]),
-            cols_per_row=5,
+            cols_per_row=7,
         )
 
         def _cb_regen_history_here(m_idx: int, f_key: str, u_series: str):
@@ -2607,7 +2904,7 @@ with tab_history:
 
             if active_h_field:
                 fp_h = fp_df[fp_df["field_name"] == active_h_field]
-                h_size = float(fp_h["card_size_pct"].iloc[0]) if not fp_h.empty else 13.5
+                h_size = float(fp_h["card_size_pct"].iloc[0]) if not fp_h.empty else DEFAULT_PITCH_CARD_SIZE_PCT
                 h_pos = {}
                 if not fp_h.empty:
                     try:
