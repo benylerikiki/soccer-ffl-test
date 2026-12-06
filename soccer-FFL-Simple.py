@@ -1508,6 +1508,22 @@ def _sync_local_fields_and_load_catalog(_sig: tuple = ()):
     return all_keys, cat_map
 
 
+def _find_default_basic_field(all_field_keys: list[str], cat_map: dict) -> str:
+    if not all_field_keys:
+        return ""
+    for k in all_field_keys:
+        disp = str(cat_map.get(k, {}).get("display_name") or "").strip().lower()
+        stem = os.path.splitext(str(k))[0].strip().lower()
+        if disp == "basic" or stem == "basic":
+            return k
+    for k in all_field_keys:
+        disp = str(cat_map.get(k, {}).get("display_name") or "").strip().lower()
+        stem = os.path.splitext(str(k))[0].strip().lower()
+        if "basic" in disp or "basic" in stem:
+            return k
+    return all_field_keys[0]
+
+
 def _compute_team_stats(team_players: list[dict]) -> tuple[int, int, int, int]:
     if not team_players:
         return (0, 0, 0, 0)
@@ -1944,7 +1960,7 @@ def _normalize_history_team_list(
 
 
 # ==============================================================================
-# RENDU PNG STANDARD & POP-UPS (CONVOCATION / AJOUT JOUEUR / AJOUT JOKER)
+# RENDU PNG CALIBRÉ & POP-UPS (CONVOCATION / AJOUT JOUEUR / AJOUT JOKER)
 # ==============================================================================
 def _load_pil_font(font_filename: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = [
@@ -1999,6 +2015,23 @@ def _create_fallback_card_pil(w: int, h: int, kind: str) -> Image.Image:
     return card
 
 
+def _load_field_pil_image(field_key: str, cat_map: dict, W: int, H: int) -> Image.Image | None:
+    info = cat_map.get(field_key, {}) if cat_map else {}
+    img_src = resolve_field_image_src(field_key, info.get("image_b64", ""), FIELDS_DIR) if field_key else ""
+    try:
+        if img_src and img_src.startswith("data:image"):
+            _, b64_part = img_src.split(",", 1)
+            raw_bytes = base64.b64decode(b64_part)
+            return Image.open(BytesIO(raw_bytes)).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS)
+        if field_key and os.path.isfile(os.path.join(FIELDS_DIR, field_key)):
+            return Image.open(os.path.join(FIELDS_DIR, field_key)).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS)
+        if field_key and os.path.isfile(field_key):
+            return Image.open(field_key).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS)
+    except Exception:
+        return None
+    return None
+
+
 def _generate_standard_pitch_match_png(
     team1: list[dict],
     team2: list[dict],
@@ -2008,50 +2041,43 @@ def _generate_standard_pitch_match_png(
     series_files_map: dict[str, list[str]],
     series_label: str = "card",
     roll_seed: int = 0,
+    field_key: str = "",
+    cat_map: dict | None = None,
+    card_size_pct: float = DEFAULT_PITCH_CARD_SIZE_PCT,
+    pos_dict: dict | None = None,
+    card_title_px: int = 12,
 ) -> bytes:
     W, H = 1536, 1024
     bg_green = (36, 91, 56)
     line_white = (242, 246, 243)
 
-    img = Image.new("RGBA", (W, H), (*bg_green, 255))
-    draw = ImageDraw.Draw(img, "RGBA")
+    loaded_field = _load_field_pil_image(field_key, cat_map or {}, W, H)
+    if loaded_field is not None:
+        img = loaded_field
+        draw = ImageDraw.Draw(img, "RGBA")
+    else:
+        img = Image.new("RGBA", (W, H), (*bg_green, 255))
+        draw = ImageDraw.Draw(img, "RGBA")
+        left, top, right, bottom = 96, 126, W - 96, H - 92
+        mid_x = W // 2
+        mid_y = (top + bottom) // 2
+        lw = 5
+        draw.rectangle([left, top, right, bottom], outline=line_white, width=lw)
+        draw.line([(mid_x, top), (mid_x, bottom)], fill=line_white, width=lw)
+        r_center = 122
+        draw.ellipse([mid_x - r_center, mid_y - r_center, mid_x + r_center, mid_y + r_center], outline=line_white, width=lw)
+        draw.ellipse([mid_x - 6, mid_y - 6, mid_x + 6, mid_y + 6], fill=line_white)
+        box_w = 160
+        box_top = mid_y - 202
+        box_bot = mid_y + 202
+        draw.rectangle([left, box_top, left + box_w, box_bot], outline=line_white, width=lw)
+        draw.rectangle([right - box_w, box_top, right, box_bot], outline=line_white, width=lw)
 
-    left, top, right, bottom = 96, 126, W - 96, H - 92
-    mid_x = W // 2
-    mid_y = (top + bottom) // 2
-    lw = 5
+    pos_map = pos_dict or {}
+    base_size_pct = float(card_size_pct or DEFAULT_PITCH_CARD_SIZE_PCT)
 
-    draw.rectangle([left, top, right, bottom], outline=line_white, width=lw)
-    draw.line([(mid_x, top), (mid_x, bottom)], fill=line_white, width=lw)
-
-    r_center = 122
-    draw.ellipse([mid_x - r_center, mid_y - r_center, mid_x + r_center, mid_y + r_center], outline=line_white, width=lw)
-    draw.ellipse([mid_x - 6, mid_y - 6, mid_x + 6, mid_y + 6], fill=line_white)
-
-    box_w = 160
-    box_top = mid_y - 202
-    box_bot = mid_y + 202
-    draw.rectangle([left, box_top, left + box_w, box_bot], outline=line_white, width=lw)
-    draw.rectangle([right - box_w, box_top, right, box_bot], outline=line_white, width=lw)
-
-    title_font = _load_pil_font(selected_font_file, size=36)
-    draw.text((W * 0.28, 68), "ÉQUIPE 1", fill=(255, 255, 255, 255), font=title_font, anchor="mm")
-    draw.text((W * 0.72, 68), "ÉQUIPE 2", fill=(255, 255, 255, 255), font=title_font, anchor="mm")
-
-    t1_coords = [
-        (0.123, 0.525),
-        (0.263, 0.300),
-        (0.263, 0.715),
-        (0.410, 0.355),
-        (0.410, 0.715),
-    ]
-    t2_coords = [
-        (0.877, 0.525),
-        (0.737, 0.300),
-        (0.737, 0.715),
-        (0.590, 0.355),
-        (0.590, 0.715),
-    ]
+    t1_slots = [s for s in DEFAULT_SLOTS if s[0].startswith("T1_")]
+    t2_slots = [s for s in DEFAULT_SLOTS if s[0].startswith("T2_")]
 
     role_paths = _get_three_distinct_card_paths_for_series(
         series_label=series_label,
@@ -2059,7 +2085,6 @@ def _generate_standard_pitch_match_png(
         roll_seed=roll_seed,
     )
 
-    card_w, card_h = 118, 162
     p_size_pct = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
     p_x_pct = float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))
     p_y_pct = float(photo_cfg.get("y_pct", DEFAULT_PHOTO_Y_PCT))
@@ -2067,8 +2092,18 @@ def _generate_standard_pitch_match_png(
     cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
     name_x_pct = float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))
     name_y_pct = float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))
+    ui_scale_factor = (float(card_title_px) / 12.0) * 0.72 if card_title_px else 0.72
 
-    def _paste_player_card(player: dict, cx_norm: float, cy_norm: float, team_kind: str):
+    def _paste_player_card(player: dict, slot_cfg_tuple: tuple, team_kind: str):
+        slot_id, _, def_x, def_y, def_scale = slot_cfg_tuple
+        s_cfg = pos_map.get(slot_id, {})
+        cx_norm = float(s_cfg.get("x", def_x)) / 100.0
+        cy_norm = float(s_cfg.get("y", def_y)) / 100.0
+        sc = float(s_cfg.get("scale", def_scale))
+
+        card_w = max(48, int(round(W * (base_size_pct / 100.0) * sc)))
+        card_h = max(64, int(round(card_w * (4.0 / 3.0))))
+
         nom_raw = str(player.get("Nom", "")).strip()
         is_joker = bool(player.get("IsJoker", False)) or nom_raw.lower().startswith("joker")
         kind = "joker" if is_joker else team_kind
@@ -2096,16 +2131,17 @@ def _generate_standard_pitch_match_png(
 
         cdraw = ImageDraw.Draw(card_img, "RGBA")
         display_name = nom_raw.upper()
-        base_pil_sz = max(8, int(round(cfg_name_px * 0.78)))
+        base_pil_sz = max(8, int(round(cfg_name_px * ui_scale_factor * (card_w / 118.0))))
         name_font = _load_pil_font(selected_font_file, size=base_pil_sz if len(display_name) <= 10 else max(7, base_pil_sz - 2))
 
         tx = card_w * (name_x_pct / 100.0)
         ty = card_h * (name_y_pct / 100.0)
+        line_step = max(10, int(round(base_pil_sz * 1.15)))
 
         if is_joker and " " in display_name and len(display_name) > 10:
             parts = display_name.split(" ", 1)
             cdraw.text(
-                (tx, ty - 7),
+                (tx, ty - line_step / 2),
                 parts[0],
                 fill=(255, 255, 255, 255),
                 font=name_font,
@@ -2114,7 +2150,7 @@ def _generate_standard_pitch_match_png(
                 stroke_fill=(20, 20, 20, 255),
             )
             cdraw.text(
-                (tx, ty + 7),
+                (tx, ty + line_step / 2),
                 parts[1],
                 fill=(255, 255, 255, 255),
                 font=name_font,
@@ -2137,11 +2173,11 @@ def _generate_standard_pitch_match_png(
         y0 = int(H * cy_norm - card_h / 2)
         img.alpha_composite(card_img, (x0, y0))
 
-    for idx, p in enumerate(team1[:len(t1_coords)]):
-        _paste_player_card(p, t1_coords[idx][0], t1_coords[idx][1], "t1")
+    for idx, p in enumerate(team1[:len(t1_slots)]):
+        _paste_player_card(p, t1_slots[idx], "t1")
 
-    for idx, p in enumerate(team2[:len(t2_coords)]):
-        _paste_player_card(p, t2_coords[idx][0], t2_coords[idx][1], "t2")
+    for idx, p in enumerate(team2[:len(t2_slots)]):
+        _paste_player_card(p, t2_slots[idx], "t2")
 
     buf = BytesIO()
     img.convert("RGB").save(buf, format="PNG", optimize=True)
@@ -2158,6 +2194,11 @@ def _show_convocation_popup(
     series_files_map: dict[str, list[str]],
     series_label: str = "card",
     roll_seed: int = 0,
+    field_key: str = "",
+    cat_map: dict | None = None,
+    card_size_pct: float = DEFAULT_PITCH_CARD_SIZE_PCT,
+    pos_dict: dict | None = None,
+    card_title_px: int = 12,
 ):
     png_bytes = _generate_standard_pitch_match_png(
         team1=team1,
@@ -2168,6 +2209,11 @@ def _show_convocation_popup(
         series_files_map=series_files_map,
         series_label=series_label,
         roll_seed=roll_seed,
+        field_key=field_key,
+        cat_map=cat_map,
+        card_size_pct=card_size_pct,
+        pos_dict=pos_dict,
+        card_title_px=card_title_px,
     )
 
     st.image(png_bytes, use_container_width=True)
@@ -2372,6 +2418,15 @@ if "ui_card_font_px" not in st.session_state:
     st.session_state["ui_card_font_px"] = 12
 
 all_field_keys, catalog_map = _sync_local_fields_and_load_catalog(fields_sig)
+default_basic_field = _find_default_basic_field(all_field_keys, catalog_map)
+
+if default_basic_field and st.session_state.get("match_field_choice") not in all_field_keys:
+    st.session_state["match_field_choice"] = default_basic_field
+if default_basic_field and st.session_state.get("calib_selected_field_key") not in all_field_keys:
+    st.session_state["calib_selected_field_key"] = default_basic_field
+if default_basic_field and st.session_state.get("hist_regen_field") not in all_field_keys:
+    st.session_state["hist_regen_field"] = default_basic_field
+
 players_df = _cached_players_df()
 jokers_df = _repair_and_load_jokers()
 states_df = _cached_states_df()
@@ -2539,6 +2594,21 @@ def _build_pool_from_names(
             "_PhotoDataUrl": ph_data_url,
         })
     return built_pool
+
+
+def _get_field_calib_data(field_key: str, fp_df: pd.DataFrame) -> tuple[float, dict]:
+    if not field_key or fp_df is None or fp_df.empty:
+        return DEFAULT_PITCH_CARD_SIZE_PCT, {}
+    fp_sub = fp_df[fp_df["field_name"] == field_key]
+    if fp_sub.empty:
+        return DEFAULT_PITCH_CARD_SIZE_PCT, {}
+    sz = float(fp_sub["card_size_pct"].iloc[0]) if "card_size_pct" in fp_sub.columns else DEFAULT_PITCH_CARD_SIZE_PCT
+    pos_map = {}
+    try:
+        pos_map = json.loads(fp_sub["pos_json"].iloc[0] or "{}")
+    except Exception:
+        pos_map = {}
+    return sz, pos_map
 
 
 # ==============================================================================
@@ -2769,6 +2839,8 @@ with tab_match:
             key="match_field_choice",
         )
 
+    m_size, m_pos = _get_field_calib_data(chosen_match_field, fp_df)
+
     gen_c1, gen_c2 = st.columns([2, 1.3])
     with gen_c1:
         if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", use_container_width=True, key="btn_balance_teams"):
@@ -2798,6 +2870,11 @@ with tab_match:
             series_files_map=series_files_map,
             series_label=cur_series_match,
             roll_seed=cur_seed_match,
+            field_key=chosen_match_field,
+            cat_map=catalog_map,
+            card_size_pct=m_size,
+            pos_dict=m_pos,
+            card_title_px=int(st.session_state["ui_card_font_px"]),
         )
 
     s1 = _compute_team_stats(t1)
@@ -2813,14 +2890,6 @@ with tab_match:
 
     if chosen_match_field:
         if t1 or t2:
-            fp_match = fp_df[fp_df["field_name"] == chosen_match_field]
-            m_size = float(fp_match["card_size_pct"].iloc[0]) if not fp_match.empty else DEFAULT_PITCH_CARD_SIZE_PCT
-            m_pos = {}
-            if not fp_match.empty:
-                try:
-                    m_pos = json.loads(fp_match["pos_json"].iloc[0] or "{}")
-                except Exception:
-                    m_pos = {}
             _render_field_composition(
                 field_key=chosen_match_field,
                 cat_map=catalog_map,
@@ -3044,14 +3113,7 @@ with tab_calib:
                         st.warning(f"« {cur_name} » supprimé de la BDD.")
                         st.rerun()
 
-            fp_sub = fp_df[fp_df["field_name"] == selected_key]
-            base_sz_def = float(fp_sub["card_size_pct"].iloc[0]) if not fp_sub.empty else DEFAULT_PITCH_CARD_SIZE_PCT
-            saved_map = {}
-            if not fp_sub.empty:
-                try:
-                    saved_map = json.loads(fp_sub["pos_json"].iloc[0] or "{}")
-                except Exception:
-                    saved_map = {}
+            base_sz_def, saved_map = _get_field_calib_data(selected_key, fp_df)
 
             mem_slots_key = f"calib_mem_slots_{selected_key}"
             if mem_slots_key not in st.session_state:
@@ -3650,14 +3712,7 @@ with tab_history:
             )
 
             if active_h_field:
-                fp_h = fp_df[fp_df["field_name"] == active_h_field]
-                h_size = float(fp_h["card_size_pct"].iloc[0]) if not fp_h.empty else DEFAULT_PITCH_CARD_SIZE_PCT
-                h_pos = {}
-                if not fp_h.empty:
-                    try:
-                        h_pos = json.loads(fp_h["pos_json"].iloc[0] or "{}")
-                    except Exception:
-                        h_pos = {}
+                h_size, h_pos = _get_field_calib_data(active_h_field, fp_df)
                 active_h_series = st.session_state.get("hist_rendered_series", h_series)
                 active_h_seed = int(st.session_state.get("hist_rendered_seed", h_seed))
                 _render_field_composition(
