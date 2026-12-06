@@ -3275,12 +3275,35 @@ with tab_calib:
         preview_display_name = custom_override_name.strip() or selected_sample_name
         cur_gen_cfg = _get_card_photo_placement(calib_target_gen, cards_cfg_df)
 
-        k_ph_size = f"cfg_ph_size_{calib_target_gen}"
+       k_ph_size = f"cfg_ph_size_{calib_target_gen}"
         k_ph_x = f"cfg_ph_x_{calib_target_gen}"
         k_ph_y = f"cfg_ph_y_{calib_target_gen}"
         k_nm_size = f"cfg_nm_size_{calib_target_gen}"
         k_nm_x = f"cfg_nm_x_{calib_target_gen}"
         k_nm_y = f"cfg_nm_y_{calib_target_gen}"
+
+        pending_map = {
+            f"_p_ph_x_{calib_target_gen}": k_ph_x,
+            f"_p_ph_y_{calib_target_gen}": k_ph_y,
+            f"_p_nm_x_{calib_target_gen}": k_nm_x,
+            f"_p_nm_y_{calib_target_gen}": k_nm_y,
+        }
+        for p_key, target_w_key in pending_map.items():
+            if p_key in st.session_state:
+                st.session_state[target_w_key] = float(st.session_state.pop(p_key))
+
+        if k_ph_size not in st.session_state:
+            st.session_state[k_ph_size] = float(max(30.0, min(110.0, cur_gen_cfg["size_pct"])))
+        if k_ph_x not in st.session_state:
+            st.session_state[k_ph_x] = float(max(10.0, min(90.0, cur_gen_cfg["x_pct"])))
+        if k_ph_y not in st.session_state:
+            st.session_state[k_ph_y] = float(max(10.0, min(80.0, cur_gen_cfg["y_pct"])))
+        if k_nm_size not in st.session_state:
+            st.session_state[k_nm_size] = float(max(8.0, min(36.0, cur_gen_cfg["name_size_px"])))
+        if k_nm_x not in st.session_state:
+            st.session_state[k_nm_x] = float(max(10.0, min(90.0, cur_gen_cfg["name_x_pct"])))
+        if k_nm_y not in st.session_state:
+            st.session_state[k_nm_y] = float(max(50.0, min(98.0, cur_gen_cfg["name_y_pct"])))
 
         if k_ph_size not in st.session_state:
             st.session_state[k_ph_size] = float(max(30.0, min(110.0, cur_gen_cfg["size_pct"])))
