@@ -53,6 +53,15 @@ DEFAULT_NAME_X_PCT = 50.0
 DEFAULT_NAME_Y_PCT = 84.0
 DEFAULT_PITCH_CARD_SIZE_PCT = 9.0
 
+CARD_NUM_COLS = [
+    "Taille (%)",
+    "Pos_X (%)",
+    "Pos_Y (%)",
+    "Nom_Taille (px)",
+    "Nom_Pos_X (%)",
+    "Nom_Pos_Y (%)",
+]
+
 INTRO_CANDIDATES = [
     "Intro.jpeg",
     "Intro.jpg",
@@ -617,6 +626,24 @@ def _clamp_gk_score(val) -> int:
     return 1 if num >= 1 else 0
 
 
+def _cast_card_df_float(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    defaults = {
+        "Taille (%)": float(DEFAULT_PHOTO_SIZE_PCT),
+        "Pos_X (%)": float(DEFAULT_PHOTO_X_PCT),
+        "Pos_Y (%)": float(DEFAULT_PHOTO_Y_PCT),
+        "Nom_Taille (px)": float(DEFAULT_NAME_SIZE_PX),
+        "Nom_Pos_X (%)": float(DEFAULT_NAME_X_PCT),
+        "Nom_Pos_Y (%)": float(DEFAULT_NAME_Y_PCT),
+    }
+    for col, fb in defaults.items():
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col].astype(str).str.replace(",", "."), errors="coerce").fillna(fb).astype("float64")
+        else:
+            out[col] = pd.Series([fb] * len(out), dtype="float64")
+    return out
+
+
 # ==============================================================================
 # CACHES DONNÉES, MÉDIAS & POLICES
 # ==============================================================================
@@ -705,7 +732,7 @@ def _import_players_from_local_excel() -> tuple[bool, str]:
                 target_sheets = [xl.sheet_names[0]]
 
             for sh in target_sheets:
-                raw = xl.parse(sh)
+                raw = pd.read_excel(fpath, sheet_name=sh)
                 if raw.empty:
                     continue
                 renamed = {}
@@ -739,14 +766,14 @@ def _import_players_from_local_excel() -> tuple[bool, str]:
                     raw["Note Globale"] = ((raw["Attaque"] + raw["Défense"] + raw["Collectif"]) / 3).round().astype(int)
 
                 if "Surnoms" not in raw.columns:
-                    raw["Surnoms"] = ""
+                    raw["Surnoms"] = pd.Series([""] * len(raw), dtype="object")
                 else:
-                    raw["Surnoms"] = raw["Surnoms"].fillna("").astype(str)
+                    raw["Surnoms"] = raw["Surnoms"].astype("object").fillna("").astype(str)
 
                 if "Photo" not in raw.columns:
-                    raw["Photo"] = ""
+                    raw["Photo"] = pd.Series([""] * len(raw), dtype="object")
                 else:
-                    raw["Photo"] = raw["Photo"].fillna("").astype(str)
+                    raw["Photo"] = raw["Photo"].astype("object").fillna("").astype(str).str.strip()
 
                 cols_order = ["Nom du Joueur", "Surnoms", "Note Globale", "Attaque", "Défense", "Gardien", "Collectif", "Photo"]
                 save_players_df(raw[cols_order])
@@ -822,7 +849,7 @@ def _import_jokers_from_local_excel() -> tuple[bool, str]:
         try:
             xl = pd.ExcelFile(fpath)
             for sh in xl.sheet_names:
-                raw = xl.parse(sh)
+                raw = pd.read_excel(fpath, sheet_name=sh)
                 if raw.empty:
                     continue
 
@@ -873,15 +900,15 @@ def _import_jokers_from_local_excel() -> tuple[bool, str]:
                     raw["Note Globale"] = ((raw["Attaque"] + raw["Défense"] + raw["Collectif"]) / 3).round().astype(int)
 
                 if "Joueur Rattaché" not in raw.columns:
-                    raw["Joueur Rattaché"] = "Aucun"
+                    raw["Joueur Rattaché"] = pd.Series(["Aucun"] * len(raw), dtype="object")
                 else:
-                    raw["Joueur Rattaché"] = raw["Joueur Rattaché"].fillna("Aucun").astype(str).str.strip()
+                    raw["Joueur Rattaché"] = raw["Joueur Rattaché"].astype("object").fillna("Aucun").astype(str).str.strip()
                     raw.loc[raw["Joueur Rattaché"].str.lower().isin(["", "nan", "none"]), "Joueur Rattaché"] = "Aucun"
 
                 if "Photo" not in raw.columns:
-                    raw["Photo"] = ""
+                    raw["Photo"] = pd.Series([""] * len(raw), dtype="object")
                 else:
-                    raw["Photo"] = raw["Photo"].fillna("").astype(str).str.strip()
+                    raw["Photo"] = raw["Photo"].astype("object").fillna("").astype(str).str.strip()
                     raw.loc[raw["Photo"].str.lower().isin(["nan", "none"]), "Photo"] = ""
 
                 cols_order = ["Nom Joker", "Joueur Rattaché", "Note Globale", "Attaque", "Défense", "Gardien", "Collectif", "Photo"]
@@ -904,23 +931,11 @@ def _persist_cards_config_full(df_to_save: pd.DataFrame):
 
     df = df_to_save.copy()
     gen_col = "Génération" if "Génération" in df.columns else ("Carte" if "Carte" in df.columns else df.columns[0])
-    df["Génération"] = df[gen_col].fillna("").astype(str).str.strip()
+    df["Génération"] = df[gen_col].astype("object").fillna("").astype(str).str.strip()
     df = df[df["Génération"] != ""].copy()
     df["Carte"] = df["Génération"]
 
-    num_defaults = {
-        "Taille (%)": float(DEFAULT_PHOTO_SIZE_PCT),
-        "Pos_X (%)": float(DEFAULT_PHOTO_X_PCT),
-        "Pos_Y (%)": float(DEFAULT_PHOTO_Y_PCT),
-        "Nom_Taille (px)": float(DEFAULT_NAME_SIZE_PX),
-        "Nom_Pos_X (%)": float(DEFAULT_NAME_X_PCT),
-        "Nom_Pos_Y (%)": float(DEFAULT_NAME_Y_PCT),
-    }
-    for cname, def_v in num_defaults.items():
-        if cname not in df.columns:
-            df[cname] = def_v
-        else:
-            df[cname] = pd.to_numeric(df[cname].astype(str).str.replace(",", "."), errors="coerce").fillna(def_v)
+    df = _cast_card_df_float(df)
 
     ordered_cols = [
         "Carte",
@@ -954,8 +969,7 @@ def _repair_and_import_cards_config() -> tuple[bool, str]:
         if not os.path.isfile(fpath):
             continue
         try:
-            xl = pd.ExcelFile(fpath)
-            raw = xl.parse(xl.sheet_names[0])
+            raw = pd.read_excel(fpath, sheet_name=0)
             if raw.empty:
                 continue
 
@@ -3177,7 +3191,6 @@ with tab_calib:
             if active_slot_key not in st.session_state:
                 st.session_state[active_slot_key] = slot_ids_list[0]
 
-            preview_slot = st.session_state[active_slot_key]
             for sid in slot_ids_list:
                 px_k = f"_pending_x_{selected_key}_{sid}"
                 py_k = f"_pending_y_{selected_key}_{sid}"
@@ -3197,12 +3210,13 @@ with tab_calib:
                 if wsc_k not in st.session_state:
                     st.session_state[wsc_k] = float(pos_dict[sid]["scale"])
 
+            current_selected_slot = st.session_state[active_slot_key]
+
             s_c1, s_c2, s_c3, s_c4 = st.columns([2, 1, 1, 1])
             with s_c1:
                 active_slot = st.selectbox(
                     "Poste à ajuster :",
                     options=slot_ids_list,
-                    index=slot_ids_list.index(preview_slot) if preview_slot in slot_ids_list else 0,
                     format_func=lambda sid: slot_label_map[sid],
                     key=active_slot_key,
                 )
@@ -3252,7 +3266,7 @@ with tab_calib:
                 photo_cfg=_get_card_photo_placement(calib_series, cards_cfg_df),
                 photo_index=photos_file_index,
                 card_title_px=int(st.session_state["ui_card_font_px"]),
-                active_slot=active_slot,
+                active_slot=current_selected_slot,
                 show_grid_for_slot=True,
                 height_px=640,
                 series_label=calib_series,
@@ -3298,7 +3312,7 @@ with tab_calib:
     with sub_t2:
         st.caption(
             "👆 **Déplacement direct à la souris ou au doigt** sur la photo du joueur et sur son nom dans l'aperçu de carte, "
-            "synchronisé avec les réglettes horizontales."
+            "synchronisé avec les réglettes horizontales. Les boutons **Enregistrer** sauvegardent **Photo + Nom** ensemble."
         )
 
         all_registered_names = [n.strip() for n in (player_names + joker_names) if str(n).strip()]
@@ -3390,7 +3404,7 @@ with tab_calib:
                     key=k_ph_y,
                 )
 
-            st.markdown("##### ✍️ Réglage Texte (Nom du joueur / joker)")
+            st.markdown("##### ✍️ Réglage Texte (Taille & Position du Nom)")
             nm_c1, nm_c2, nm_c3 = st.columns(3)
             with nm_c1:
                 cfg_nm_size = st.slider(
@@ -3417,6 +3431,12 @@ with tab_calib:
                     key=k_nm_y,
                 )
 
+            st.info(
+                f"**Valeurs actives pour « {calib_target_gen} » :** "
+                f"Photo `{cfg_ph_size:.0f}%` (X={cfg_ph_x:.1f}%, Y={cfg_ph_y:.1f}%) · "
+                f"**Nom taille `{cfg_nm_size:.1f}px`** (X={cfg_nm_x:.1f}%, Y={cfg_nm_y:.1f}%)"
+            )
+
             live_cfg = {
                 "size_pct": cfg_ph_size,
                 "x_pct": cfg_ph_x,
@@ -3429,45 +3449,49 @@ with tab_calib:
             act_g1, act_g2 = st.columns(2)
             with act_g1:
                 if st.button(
-                    f"💾 Enregistrer pour « {calib_target_gen} »",
+                    f"💾 Enregistrer Photo & Nom (« {calib_target_gen} »)",
                     type="primary",
                     use_container_width=True,
                     key="btn_save_single_gen_cfg",
                 ):
-                    base_table = cards_cfg_df.copy() if cards_cfg_df is not None else pd.DataFrame()
+                    base_table = _cast_card_df_float(cards_cfg_df) if (cards_cfg_df is not None and not cards_cfg_df.empty) else pd.DataFrame()
                     if base_table.empty:
-                        base_table = pd.DataFrame({"Génération": series_choices})
+                        base_table = _cast_card_df_float(pd.DataFrame({"Génération": series_choices}))
                     gen_col_name = "Génération" if "Génération" in base_table.columns else ("Carte" if "Carte" in base_table.columns else "Génération")
                     if gen_col_name not in base_table.columns:
                         base_table[gen_col_name] = series_choices
 
+                    base_table[gen_col_name] = base_table[gen_col_name].astype("object")
                     mask = base_table[gen_col_name].astype(str).str.strip().str.lower() == calib_target_gen.strip().lower()
                     if not mask.any():
-                        new_line = pd.DataFrame([{
+                        new_line = _cast_card_df_float(pd.DataFrame([{
                             gen_col_name: calib_target_gen,
-                            "Taille (%)": cfg_ph_size,
-                            "Pos_X (%)": cfg_ph_x,
-                            "Pos_Y (%)": cfg_ph_y,
-                            "Nom_Taille (px)": cfg_nm_size,
-                            "Nom_Pos_X (%)": cfg_nm_x,
-                            "Nom_Pos_Y (%)": cfg_nm_y,
-                        }])
+                            "Taille (%)": float(cfg_ph_size),
+                            "Pos_X (%)": float(cfg_ph_x),
+                            "Pos_Y (%)": float(cfg_ph_y),
+                            "Nom_Taille (px)": float(cfg_nm_size),
+                            "Nom_Pos_X (%)": float(cfg_nm_x),
+                            "Nom_Pos_Y (%)": float(cfg_nm_y),
+                        }]))
                         base_table = pd.concat([base_table, new_line], ignore_index=True)
                     else:
-                        base_table.loc[mask, "Taille (%)"] = cfg_ph_size
-                        base_table.loc[mask, "Pos_X (%)"] = cfg_ph_x
-                        base_table.loc[mask, "Pos_Y (%)"] = cfg_ph_y
-                        base_table.loc[mask, "Nom_Taille (px)"] = cfg_nm_size
-                        base_table.loc[mask, "Nom_Pos_X (%)"] = cfg_nm_x
-                        base_table.loc[mask, "Nom_Pos_Y (%)"] = cfg_nm_y
+                        base_table.loc[mask, "Taille (%)"] = float(cfg_ph_size)
+                        base_table.loc[mask, "Pos_X (%)"] = float(cfg_ph_x)
+                        base_table.loc[mask, "Pos_Y (%)"] = float(cfg_ph_y)
+                        base_table.loc[mask, "Nom_Taille (px)"] = float(cfg_nm_size)
+                        base_table.loc[mask, "Nom_Pos_X (%)"] = float(cfg_nm_x)
+                        base_table.loc[mask, "Nom_Pos_Y (%)"] = float(cfg_nm_y)
 
                     _persist_cards_config_full(base_table)
-                    st.session_state["calib_status_msg"] = f"Réglages enregistrés pour « {calib_target_gen} »."
+                    st.session_state["calib_status_msg"] = (
+                        f"Enregistré pour « {calib_target_gen} » : Photo ({cfg_ph_x:.1f}%, {cfg_ph_y:.1f}%, {cfg_ph_size:.0f}%) "
+                        f"& Nom ({cfg_nm_size:.1f}px, X={cfg_nm_x:.1f}%, Y={cfg_nm_y:.1f}%)."
+                    )
                     st.rerun()
 
             with act_g2:
                 if st.button(
-                    "🌐 Appliquer PHOTO & NOM à TOUTES les cartes",
+                    "🌐 Appliquer Photo & Nom à TOUTES les cartes",
                     use_container_width=True,
                     key="btn_apply_name_all_gens",
                 ):
@@ -3483,12 +3507,12 @@ with tab_calib:
                     for g_item in all_gens:
                         rows_all.append({
                             "Génération": g_item,
-                            "Taille (%)": cfg_ph_size,
-                            "Pos_X (%)": cfg_ph_x,
-                            "Pos_Y (%)": cfg_ph_y,
-                            "Nom_Taille (px)": cfg_nm_size,
-                            "Nom_Pos_X (%)": cfg_nm_x,
-                            "Nom_Pos_Y (%)": cfg_nm_y,
+                            "Taille (%)": float(cfg_ph_size),
+                            "Pos_X (%)": float(cfg_ph_x),
+                            "Pos_Y (%)": float(cfg_ph_y),
+                            "Nom_Taille (px)": float(cfg_nm_size),
+                            "Nom_Pos_X (%)": float(cfg_nm_x),
+                            "Nom_Pos_Y (%)": float(cfg_nm_y),
                         })
                         st.session_state[f"cfg_ph_size_{g_item}"] = float(cfg_ph_size)
                         st.session_state[f"cfg_ph_x_{g_item}"] = float(cfg_ph_x)
@@ -3496,12 +3520,14 @@ with tab_calib:
                         st.session_state[f"cfg_nm_size_{g_item}"] = float(cfg_nm_size)
                         st.session_state[f"cfg_nm_x_{g_item}"] = float(cfg_nm_x)
                         st.session_state[f"cfg_nm_y_{g_item}"] = float(cfg_nm_y)
-                    _persist_cards_config_full(pd.DataFrame(rows_all))
-                    st.session_state["calib_status_msg"] = "Réglages photo & nom appliqués et sauvegardés sur TOUTES les cartes."
+                    _persist_cards_config_full(_cast_card_df_float(pd.DataFrame(rows_all)))
+                    st.session_state["calib_status_msg"] = (
+                        f"Appliqué & sauvegardé sur TOUTES les cartes : Nom {cfg_nm_size:.1f}px (X={cfg_nm_x:.1f}%, Y={cfg_nm_y:.1f}%)."
+                    )
                     st.rerun()
 
-            if st.session_state.pop("calib_status_msg", None):
-                st.success(st.session_state.get("calib_status_msg") or "Sauvegarde effectuée.")
+            if "calib_status_msg" in st.session_state:
+                st.success(st.session_state.pop("calib_status_msg"))
 
         with vis_col:
             st.markdown(f"##### Aperçu interactif (`{calib_target_gen}`)")
@@ -3564,14 +3590,14 @@ with tab_calib:
 
         editor_nonce = int(st.session_state.get("cards_cfg_editor_nonce", 0))
         edited_cards_cfg = st.data_editor(
-            cards_cfg_df,
+            _cast_card_df_float(cards_cfg_df) if (cards_cfg_df is not None and not cards_cfg_df.empty) else cards_cfg_df,
             num_rows="dynamic",
             width="stretch",
             key=f"cards_cfg_editor_{editor_nonce}",
         )
         if st.button("💾 Sauvegarder le tableau complet", key="btn_save_cards_cfg"):
             _persist_cards_config_full(edited_cards_cfg)
-            st.success("Configuration des cartes enregistrée.")
+            st.success("Configuration des cartes (Photo + Nom) enregistrée.")
             st.rerun()
 
     with sub_t3:
