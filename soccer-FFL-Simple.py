@@ -118,7 +118,35 @@ def _ensure_cards_tables_schema(db_file: str):
         pass
 
 
+def _ensure_jokers_table_schema(db_file: str):
+    """Garantit que la table SQLite jokers possède toutes les colonnes attendues par db_sync.py."""
+    expected_cols = {
+        "Nom Joker": "TEXT",
+        "Joueur Rattaché": "TEXT",
+        "Note Globale": "INTEGER",
+        "Attaque": "INTEGER",
+        "Défense": "INTEGER",
+        "Gardien": "INTEGER",
+        "Collectif": "INTEGER",
+        "Photo": "TEXT",
+    }
+    try:
+        with sqlite3.connect(db_file) as conn:
+            cur = conn.cursor()
+            tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            if "jokers" not in tables:
+                return
+            existing = [r[1] for r in cur.execute("PRAGMA table_info(jokers)").fetchall()]
+            for col_name, col_type in expected_cols.items():
+                if col_name not in existing:
+                    cur.execute(f'ALTER TABLE jokers ADD COLUMN "{col_name}" {col_type}')
+            conn.commit()
+    except Exception:
+        pass
+
+
 _ensure_cards_tables_schema(_find_sqlite_db_path())
+_ensure_jokers_table_schema(_find_sqlite_db_path())
 
 
 def _find_intro_image_path() -> str:
@@ -335,35 +363,7 @@ def _repair_and_load_jokers() -> pd.DataFrame:
         return df
 
     db_file = _find_sqlite_db_path()
-    if os.path.isfile(db_file):
-        try:
-            with sqlite3.connect(db_file) as conn:
-                tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-                if "jokers" in tables:
-                    raw_df = pd.read_sql_query("SELECT * FROM jokers", conn)
-                    for alt_col in ["Nom du Joker", "Nom", "Joker", "Pseudo", "Name"]:
-                        if alt_col in raw_df.columns and raw_df[alt_col].astype(str).str.strip().ne("").any():
-                            raw_df["Nom Joker"] = raw_df[alt_col].astype(str).str.strip()
-                            save_jokers_df(raw_df)
-                            _invalidate_data_caches()
-                            return _cached_jokers_df()
-        except Exception:
-            pass
-
-    return df
-
-
-def _repair_and_load_jokers() -> pd.DataFrame:
-    df = _cached_jokers_df()
-    has_valid_names = (
-        not df.empty
-        and "Nom Joker" in df.columns
-        and df["Nom Joker"].astype(str).str.strip().replace({"nan": "", "None": ""}).ne("").any()
-    )
-    if has_valid_names:
-        return df
-
-    db_file = _find_sqlite_db_path()
+    _ensure_jokers_table_schema(db_file)
     if os.path.isfile(db_file):
         try:
             with sqlite3.connect(db_file) as conn:
@@ -384,7 +384,7 @@ def _repair_and_load_jokers() -> pd.DataFrame:
                     if name_col is None:
                         name_col = raw_df.columns[0]
                     raw_df["Nom Joker"] = raw_df[name_col].fillna("").astype(str).str.strip()
-                    raw_df = raw_df[raw_df["Nom Joker"] != ""].copy()
+                    raw_df = raw_df[~raw_df["Nom Joker"].str.lower().isin(["", "nan", "none"])].copy()
                     if not raw_df.empty:
                         save_jokers_df(raw_df)
                         _invalidate_data_caches()
@@ -392,29 +392,35 @@ def _repair_and_load_jokers() -> pd.DataFrame:
         except Exception:
             pass
 
+    if os.path.isfile("database_jokers.xlsx"):
+        ok, _ = _import_jokers_from_local_excel()
+        if ok:
+            return _cached_jokers_df()
+
     return df
 
 
 def _import_jokers_from_local_excel() -> tuple[bool, str]:
-    xlsx_files = sorted(glob.glob("*.xlsx"))
-    if not xlsx_files:
-        return False, "Aucun fichier `.xlsx` trouvé à la racine du dépôt."
+    db_file = _find_sqlite_db_path()
+    _ensure_jokers_table_schema(db_file)
 
-    for fpath in xlsx_files:
-        fname_l = os.path.basename(fpath).lower()
-        if "carte" in fname_l or "config" in fname_l:
+    candidates = ["database_jokers.xlsx"] + [
+        f for f in sorted(glob.glob("*.xlsx"))
+        if "joker" in os.path.basename(f).lower() and os.path.basename(f) != "database_jokers.xlsx"
+    ]
+
+    last_err = ""
+    for fpath in candidates:
+        if not os.path.isfile(fpath):
             continue
         try:
             xl = pd.ExcelFile(fpath)
-            target_sheets = [s for s in xl.sheet_names if "joker" in s.lower()]
-            if not target_sheets and "joker" in fname_l:
-                target_sheets = [xl.sheet_names[0]]
-
-            for sh in target_sheets:
+            for sh in xl.sheet_names:
                 raw = xl.parse(sh)
                 if raw.empty:
                     continue
 
+                raw = raw.dropna(how="all").copy()
                 col_map = {}
                 for c in raw.columns:
                     nc = _normalize_token(str(c)).strip()
@@ -458,22 +464,92 @@ def _import_jokers_from_local_excel() -> tuple[bool, str]:
                 if "Joueur Rattaché" not in raw.columns:
                     raw["Joueur Rattaché"] = "Aucun"
                 else:
-                    raw["Joueur Rattaché"] = raw["Joueur Rattaché"].fillna("Aucun").astype(str)
+                    raw["Joueur Rattaché"] = raw["Joueur Rattaché"].fillna("Aucun").astype(str).str.strip()
+                    raw.loc[raw["Joueur Rattaché"].str.lower().isin(["", "nan", "none"]), "Joueur Rattaché"] = "Aucun"
 
                 if "Photo" not in raw.columns:
                     raw["Photo"] = ""
                 else:
-                    raw["Photo"] = raw["Photo"].fillna("").astype(str)
+                    raw["Photo"] = raw["Photo"].fillna("").astype(str).str.strip()
+                    raw.loc[raw["Photo"].str.lower().isin(["nan", "none"]), "Photo"] = ""
 
                 cols_order = ["Nom Joker", "Joueur Rattaché", "Note Globale", "Attaque", "Défense", "Gardien", "Collectif", "Photo"]
-                save_jokers_df(raw[cols_order])
-                _invalidate_data_caches()
-                return True, f"{len(raw)} joker(s) importé(s) depuis `{fpath}` (feuille `{sh}`)."
-        except Exception:
-            continue
+                clean_df = raw[cols_order].reset_index(drop=True)
 
-    found_info = ", ".join([f"{os.path.basename(f)} ({pd.ExcelFile(f).sheet_names})" for f in xlsx_files])
-    return False, f"Aucune feuille Joker trouvée. Fichiers/feuilles détectés : {found_info}"
+                with sqlite3.connect(db_file) as conn:
+                    clean_df.to_sql("jokers", conn, if_exists="replace", index=False)
+
+                _invalidate_data_caches()
+                return True, f"{len(clean_df)} joker(s) importé(s) depuis `{fpath}` (feuille `{sh}`)."
+        except Exception as exc:
+            last_err = f"{fpath} -> {exc}"
+
+    return False, f"Échec de l'import de `database_jokers.xlsx`. Détail : {last_err or 'feuille vide'}"
+
+
+def _repair_and_import_cards_config() -> tuple[bool, str]:
+    """Répare le schéma SQLite (cartes_config & generation_config) puis importe database_cartes_config.xlsx."""
+    db_file = _find_sqlite_db_path()
+    _ensure_cards_tables_schema(db_file)
+
+    cfg_candidates = ["database_cartes_config.xlsx"] + [
+        f for f in sorted(glob.glob("*.xlsx")) if "carte" in f.lower() or "config" in f.lower()
+    ]
+    for fpath in cfg_candidates:
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            xl = pd.ExcelFile(fpath)
+            raw = xl.parse(xl.sheet_names[0])
+            if raw.empty:
+                continue
+
+            col_rename = {}
+            for c in raw.columns:
+                nc = _normalize_token(str(c)).strip()
+                if nc in ("generation", "carte", "serie", "card"):
+                    col_rename[c] = "Génération"
+                elif "taille" in nc or "size" in nc:
+                    col_rename[c] = "Taille (%)"
+                elif "pos x" in nc or nc == "x":
+                    col_rename[c] = "Pos_X (%)"
+                elif "pos y" in nc or nc == "y":
+                    col_rename[c] = "Pos_Y (%)"
+            raw = raw.rename(columns=col_rename)
+
+            if "Génération" not in raw.columns:
+                raw["Génération"] = raw.iloc[:, 0].astype(str)
+            if "Taille (%)" not in raw.columns:
+                raw["Taille (%)"] = float(DEFAULT_PHOTO_SIZE_PCT)
+            if "Pos_X (%)" not in raw.columns:
+                raw["Pos_X (%)"] = float(DEFAULT_PHOTO_X_PCT)
+            if "Pos_Y (%)" not in raw.columns:
+                raw["Pos_Y (%)"] = float(DEFAULT_PHOTO_Y_PCT)
+
+            raw["Génération"] = raw["Génération"].fillna("").astype(str).str.strip()
+            raw = raw[raw["Génération"] != ""].copy()
+
+            cards_df = pd.DataFrame({
+                "Carte": raw["Génération"],
+                "Génération": raw["Génération"],
+                "Taille (%)": pd.to_numeric(raw["Taille (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_SIZE_PCT)),
+                "Pos_X (%)": pd.to_numeric(raw["Pos_X (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_X_PCT)),
+                "Pos_Y (%)": pd.to_numeric(raw["Pos_Y (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_Y_PCT)),
+            })
+
+            with sqlite3.connect(db_file) as conn:
+                cards_df.to_sql("cartes_config", conn, if_exists="replace", index=False)
+                cards_df[["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]].to_sql(
+                    "generation_config", conn, if_exists="replace", index=False
+                )
+
+            _invalidate_data_caches()
+            return True, f"Configuration des cartes importée depuis `{fpath}` ({len(cards_df)} ligne(s))."
+        except Exception as exc:
+            return False, f"Erreur lors de l'import de `{fpath}` : {exc}"
+
+    return False, "Fichier `database_cartes_config.xlsx` introuvable à la racine du dépôt."
+
 
 def _dir_signature(folders: list[str]) -> tuple:
     sig = []
@@ -1779,14 +1855,13 @@ with tab_match:
                 if not jn or jn.lower() in ("nan", "none") or jn in present_names:
                     continue
                 linked = str(jr.get("Joueur Rattaché", "") or "").strip()
-                # Priorise les jokers dont le joueur rattaché est absent
                 priority = 0 if (linked and linked.lower() != "aucun" and linked not in present_names) else 1
                 lbl = f"{jn} (rattaché à {linked})" if linked and linked.lower() != "aucun" else jn
                 available_jokers.append((priority, jn, lbl))
 
         available_jokers.sort(key=lambda x: (x[0], x[2]))
 
-        st.warning(f"⚠️ Effectif impair détecté (**{len(pool)} joueurs**) : il manque **1 joueur** pour faire { (len(pool)+1)//2 } vs { (len(pool)+1)//2 }.")
+        st.warning(f"⚠️ Effectif impair détecté (**{len(pool)} joueurs**) : il manque **1 joueur** pour faire {(len(pool) + 1) // 2} vs {(len(pool) + 1) // 2}.")
         jk_box1, jk_box2 = st.columns([2.2, 1.3])
         if available_jokers:
             with jk_box1:
@@ -1992,6 +2067,7 @@ with tab_jokers:
         key="jokers_editor",
     )
     if st.button("💾 Sauvegarder les jokers", key="btn_save_jokers"):
+        _ensure_jokers_table_schema(_find_sqlite_db_path())
         save_jokers_df(edited_jokers)
         _invalidate_data_caches()
         st.success("Jokers enregistrés dans la BDD.")
