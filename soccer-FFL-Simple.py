@@ -1,10 +1,12 @@
 import base64
 import datetime
+import glob
 from io import BytesIO
 import json
 import os
 import random
 import re
+import sqlite3
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
@@ -39,6 +41,7 @@ from db_sync import (
     upsert_field_catalog_item,
 )
 
+DB_PATH = "soccer_ffl.db"
 FIELDS_DIR = "terrains"
 FONTS_DIR = "fonts"
 PHOTOS_DIRS = ["photo_joueur", "photos", "images", "joueurs", "."]
@@ -196,6 +199,289 @@ def _invalidate_data_caches():
     _cached_cards_cfg_df.clear()
     _cached_history_df.clear()
     _sync_local_fields_and_load_catalog.clear()
+
+
+# ==============================================================================
+# IMPORTS / RÉPARATIONS EXCEL & SCHÉMA SQLITE
+# ==============================================================================
+def _find_sqlite_db_path() -> str:
+    if os.path.isfile(DB_PATH):
+        return DB_PATH
+    dbs = sorted(glob.glob("*.db"))
+    return dbs[0] if dbs else DB_PATH
+
+
+def _import_players_from_local_excel() -> tuple[bool, str]:
+    xlsx_files = sorted(glob.glob("*.xlsx"))
+    alias_map = {
+        "nom du joueur": "Nom du Joueur",
+        "nom joueur": "Nom du Joueur",
+        "joueur": "Nom du Joueur",
+        "nom": "Nom du Joueur",
+        "surnoms": "Surnoms",
+        "surnom": "Surnoms",
+        "pseudo": "Surnoms",
+        "note globale": "Note Globale",
+        "note": "Note Globale",
+        "attaque": "Attaque",
+        "att": "Attaque",
+        "defense": "Défense",
+        "def": "Défense",
+        "gardien": "Gardien",
+        "gk": "Gardien",
+        "collectif": "Collectif",
+        "col": "Collectif",
+        "photo": "Photo",
+        "image": "Photo",
+    }
+
+    for fpath in xlsx_files:
+        fname_l = os.path.basename(fpath).lower()
+        if "carte" in fname_l or "config" in fname_l or "joker" in fname_l:
+            continue
+        try:
+            xl = pd.ExcelFile(fpath)
+            target_sheets = [s for s in xl.sheet_names if "joueur" in s.lower() or "player" in s.lower()]
+            if not target_sheets:
+                target_sheets = [xl.sheet_names[0]]
+
+            for sh in target_sheets:
+                raw = xl.parse(sh)
+                if raw.empty:
+                    continue
+                renamed = {}
+                for c in raw.columns:
+                    norm_c = _normalize_token(str(c)).strip()
+                    if norm_c in alias_map:
+                        renamed[c] = alias_map[norm_c]
+                raw = raw.rename(columns=renamed)
+                if "Nom du Joueur" not in raw.columns:
+                    continue
+
+                raw["Nom du Joueur"] = raw["Nom du Joueur"].fillna("").astype(str).str.strip()
+                raw = raw[raw["Nom du Joueur"] != ""].copy()
+                if raw.empty:
+                    continue
+
+                for col_num in ["Attaque", "Défense", "Gardien", "Collectif"]:
+                    if col_num in raw.columns:
+                        raw[col_num] = raw[col_num].apply(lambda v: text_to_score(v))
+                    else:
+                        raw[col_num] = 1 if col_num == "Gardien" else 5
+
+                if "Note Globale" in raw.columns:
+                    raw["Note Globale"] = raw["Note Globale"].apply(lambda v: text_to_score(v))
+                else:
+                    raw["Note Globale"] = ((raw["Attaque"] + raw["Défense"] + raw["Collectif"]) / 3).round().astype(int)
+
+                if "Surnoms" not in raw.columns:
+                    raw["Surnoms"] = ""
+                else:
+                    raw["Surnoms"] = raw["Surnoms"].fillna("").astype(str)
+
+                if "Photo" not in raw.columns:
+                    raw["Photo"] = ""
+                else:
+                    raw["Photo"] = raw["Photo"].fillna("").astype(str)
+
+                cols_order = ["Nom du Joueur", "Surnoms", "Note Globale", "Attaque", "Défense", "Gardien", "Collectif", "Photo"]
+                save_players_df(raw[cols_order])
+                _invalidate_data_caches()
+                return True, f"{len(raw)} joueur(s) importé(s) depuis `{fpath}` (feuille `{sh}`)."
+        except Exception:
+            continue
+
+    return False, "Aucun fichier Excel joueurs valide trouvé à la racine."
+
+
+def _repair_and_load_jokers() -> pd.DataFrame:
+    df = _cached_jokers_df()
+    has_valid_names = (
+        not df.empty
+        and "Nom Joker" in df.columns
+        and df["Nom Joker"].astype(str).str.strip().replace({"nan": "", "None": ""}).ne("").any()
+    )
+    if has_valid_names:
+        return df
+
+    db_file = _find_sqlite_db_path()
+    if os.path.isfile(db_file):
+        try:
+            with sqlite3.connect(db_file) as conn:
+                tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+                if "jokers" in tables:
+                    raw_df = pd.read_sql_query("SELECT * FROM jokers", conn)
+                    for alt_col in ["Nom du Joker", "Nom", "Joker", "Pseudo", "Name"]:
+                        if alt_col in raw_df.columns and raw_df[alt_col].astype(str).str.strip().ne("").any():
+                            raw_df["Nom Joker"] = raw_df[alt_col].astype(str).str.strip()
+                            save_jokers_df(raw_df)
+                            _invalidate_data_caches()
+                            return _cached_jokers_df()
+        except Exception:
+            pass
+
+    return df
+
+
+def _import_jokers_from_local_excel() -> tuple[bool, str]:
+    xlsx_files = sorted(glob.glob("*.xlsx"))
+    alias_map = {
+        "nom joker": "Nom Joker",
+        "nom du joker": "Nom Joker",
+        "joker": "Nom Joker",
+        "nom": "Nom Joker",
+        "joueur rattache": "Joueur Rattaché",
+        "rattache": "Joueur Rattaché",
+        "note globale": "Note Globale",
+        "note": "Note Globale",
+        "attaque": "Attaque",
+        "att": "Attaque",
+        "defense": "Défense",
+        "def": "Défense",
+        "gardien": "Gardien",
+        "gk": "Gardien",
+        "collectif": "Collectif",
+        "col": "Collectif",
+        "photo": "Photo",
+    }
+
+    for fpath in xlsx_files:
+        try:
+            xl = pd.ExcelFile(fpath)
+            target_sheets = [s for s in xl.sheet_names if "joker" in s.lower()]
+            if not target_sheets and "joker" in os.path.basename(fpath).lower():
+                target_sheets = [xl.sheet_names[0]]
+
+            for sh in target_sheets:
+                raw = xl.parse(sh)
+                if raw.empty:
+                    continue
+                renamed = {}
+                for c in raw.columns:
+                    norm_c = _normalize_token(str(c)).strip()
+                    if norm_c in alias_map:
+                        renamed[c] = alias_map[norm_c]
+                raw = raw.rename(columns=renamed)
+                if "Nom Joker" not in raw.columns:
+                    continue
+
+                raw["Nom Joker"] = raw["Nom Joker"].fillna("").astype(str).str.strip()
+                raw = raw[raw["Nom Joker"] != ""].copy()
+                if raw.empty:
+                    continue
+
+                for col_num in ["Attaque", "Défense", "Gardien", "Collectif"]:
+                    if col_num in raw.columns:
+                        raw[col_num] = raw[col_num].apply(lambda v: text_to_score(v))
+                    else:
+                        raw[col_num] = 1 if col_num == "Gardien" else 5
+
+                if "Note Globale" in raw.columns:
+                    raw["Note Globale"] = raw["Note Globale"].apply(lambda v: text_to_score(v))
+                else:
+                    raw["Note Globale"] = ((raw["Attaque"] + raw["Défense"] + raw["Collectif"]) / 3).round().astype(int)
+
+                if "Joueur Rattaché" not in raw.columns:
+                    raw["Joueur Rattaché"] = "Aucun"
+                else:
+                    raw["Joueur Rattaché"] = raw["Joueur Rattaché"].fillna("Aucun").astype(str)
+
+                if "Photo" not in raw.columns:
+                    raw["Photo"] = ""
+                else:
+                    raw["Photo"] = raw["Photo"].fillna("").astype(str)
+
+                cols_order = ["Nom Joker", "Joueur Rattaché", "Note Globale", "Attaque", "Défense", "Gardien", "Collectif", "Photo"]
+                save_jokers_df(raw[cols_order])
+                _invalidate_data_caches()
+                return True, f"{len(raw)} joker(s) importé(s) depuis `{fpath}` (feuille `{sh}`)."
+        except Exception:
+            continue
+
+    return False, "Aucun fichier Excel contenant une feuille/table Jokers valide trouvé à la racine."
+
+
+def _repair_and_import_cards_config() -> tuple[bool, str]:
+    """Répare la colonne `Génération` dans `generation_config` puis importe `database_cartes_config.xlsx`."""
+    db_file = _find_sqlite_db_path()
+    try:
+        with sqlite3.connect(db_file) as conn:
+            cur = conn.cursor()
+            tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            if "generation_config" in tables:
+                cols = [r[1] for r in cur.execute("PRAGMA table_info(generation_config)").fetchall()]
+                if "Génération" not in cols:
+                    cur.execute('ALTER TABLE generation_config ADD COLUMN "Génération" TEXT')
+                    if "Carte" in cols:
+                        cur.execute('UPDATE generation_config SET "Génération" = "Carte"')
+                    conn.commit()
+    except Exception:
+        pass
+
+    res = import_generations_config_excel(force_overwrite=True)
+    if not res.get("error"):
+        _invalidate_data_caches()
+        return True, f"Configuration importée ({res.get('imported', 0)} ligne(s))."
+
+    # Fallback direct depuis le fichier Excel local si db_sync rencontre encore une contrainte
+    cfg_candidates = ["database_cartes_config.xlsx"] + [
+        f for f in sorted(glob.glob("*.xlsx")) if "carte" in f.lower() or "config" in f.lower()
+    ]
+    for fpath in cfg_candidates:
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            xl = pd.ExcelFile(fpath)
+            raw = xl.parse(xl.sheet_names[0])
+            if raw.empty:
+                continue
+
+            col_rename = {}
+            for c in raw.columns:
+                nc = _normalize_token(str(c)).strip()
+                if nc in ("generation", "carte", "serie", "card"):
+                    col_rename[c] = "Génération"
+                elif "taille" in nc or "size" in nc:
+                    col_rename[c] = "Taille (%)"
+                elif "pos x" in nc or nc == "x":
+                    col_rename[c] = "Pos_X (%)"
+                elif "pos y" in nc or nc == "y":
+                    col_rename[c] = "Pos_Y (%)"
+            raw = raw.rename(columns=col_rename)
+
+            if "Génération" not in raw.columns:
+                raw["Génération"] = raw.iloc[:, 0].astype(str)
+            if "Taille (%)" not in raw.columns:
+                raw["Taille (%)"] = float(DEFAULT_PHOTO_SIZE_PCT)
+            if "Pos_X (%)" not in raw.columns:
+                raw["Pos_X (%)"] = float(DEFAULT_PHOTO_X_PCT)
+            if "Pos_Y (%)" not in raw.columns:
+                raw["Pos_Y (%)"] = float(DEFAULT_PHOTO_Y_PCT)
+
+            raw["Génération"] = raw["Génération"].fillna("").astype(str).str.strip()
+            raw = raw[raw["Génération"] != ""].copy()
+
+            cards_df = pd.DataFrame({
+                "Carte": raw["Génération"],
+                "Génération": raw["Génération"],
+                "Taille (%)": pd.to_numeric(raw["Taille (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_SIZE_PCT)),
+                "Pos_X (%)": pd.to_numeric(raw["Pos_X (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_X_PCT)),
+                "Pos_Y (%)": pd.to_numeric(raw["Pos_Y (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_Y_PCT)),
+            })
+            save_cards_config_df(cards_df)
+
+            with sqlite3.connect(db_file) as conn:
+                conn.execute("DROP TABLE IF EXISTS generation_config")
+                cards_df[["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]].to_sql(
+                    "generation_config", conn, if_exists="replace", index=False
+                )
+
+            _invalidate_data_caches()
+            return True, f"Configuration des cartes importée depuis `{fpath}` ({len(cards_df)} ligne(s))."
+        except Exception as exc:
+            return False, f"Erreur lors de l'import de `{fpath}` : {exc}"
+
+    return False, str(res.get("error") or "Fichier `database_cartes_config.xlsx` introuvable.")
 
 
 def _dir_signature(folders: list[str]) -> tuple:
@@ -399,7 +685,11 @@ def _get_card_photo_placement(series_label: str, cards_cfg_df: pd.DataFrame) -> 
     if cards_cfg_df is None or cards_cfg_df.empty:
         return default_cfg
 
-    gen_col = "Génération" if "Génération" in cards_cfg_df.columns else None
+    gen_col = None
+    for c in ("Génération", "Carte"):
+        if c in cards_cfg_df.columns:
+            gen_col = c
+            break
     if not gen_col:
         return default_cfg
 
@@ -470,23 +760,40 @@ def _apply_local_font_theme(
     st.markdown(css_block, unsafe_allow_html=True)
 
 
-def _parse_whatsapp_attendance(raw_text: str, players_df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
-    if not raw_text or not raw_text.strip() or players_df.empty:
+def _parse_whatsapp_attendance(
+    raw_text: str,
+    players_df: pd.DataFrame,
+    jokers_df: pd.DataFrame,
+) -> tuple[list[str], list[str], list[str]]:
+    if not raw_text or not raw_text.strip():
         return [], [], []
 
     aliases: list[tuple[str, str]] = []
-    for _, r in players_df.iterrows():
-        pname = str(r.get("Nom du Joueur", "")).strip()
-        if not pname:
-            continue
-        aliases.append((_normalize_token(pname), pname))
-        surnoms = str(r.get("Surnoms", "") or "")
-        for s in re.split(r"[,;/|\n]+", surnoms):
-            s_clean = _normalize_token(s)
-            if len(s_clean) >= 2:
-                aliases.append((s_clean, pname))
+    if not players_df.empty:
+        for _, r in players_df.iterrows():
+            pname = str(r.get("Nom du Joueur", "")).strip()
+            if not pname:
+                continue
+            aliases.append((_normalize_token(pname), pname))
+            surnoms = str(r.get("Surnoms", "") or "")
+            for s in re.split(r"[,;/|\n]+", surnoms):
+                s_clean = _normalize_token(s)
+                if len(s_clean) >= 2:
+                    aliases.append((s_clean, pname))
+
+    joker_aliases: list[tuple[str, str]] = []
+    if not jokers_df.empty and "Nom Joker" in jokers_df.columns:
+        for _, r in jokers_df.iterrows():
+            jname = str(r.get("Nom Joker", "")).strip()
+            if not jname:
+                continue
+            joker_aliases.append((_normalize_token(jname), jname))
+            short_j = re.sub(r"^joker\s+", "", _normalize_token(jname)).strip()
+            if len(short_j) >= 2:
+                joker_aliases.append((f"joker {short_j}", jname))
 
     aliases.sort(key=lambda item: len(item[0]), reverse=True)
+    joker_aliases.sort(key=lambda item: len(item[0]), reverse=True)
 
     detected_players: list[str] = []
     detected_jokers: list[str] = []
@@ -505,12 +812,19 @@ def _parse_whatsapp_attendance(raw_text: str, players_df: pd.DataFrame) -> tuple
 
         line_matched = False
 
-        joker_match = re.search(r"\bjoker\s+([a-zà-ÿ0-9_-]+)", line_str, flags=re.IGNORECASE)
-        if joker_match:
-            j_name = f"Joker {joker_match.group(1).strip().title()}"
-            if j_name not in detected_jokers:
-                detected_jokers.append(j_name)
-            line_matched = True
+        for j_alias, j_real in joker_aliases:
+            if re.search(rf"(?<!\w){re.escape(j_alias)}(?!\w)", norm_line):
+                if j_real not in detected_jokers:
+                    detected_jokers.append(j_real)
+                line_matched = True
+
+        if not line_matched:
+            joker_match = re.search(r"\bjoker\s+([a-zà-ÿ0-9_-]+)", line_str, flags=re.IGNORECASE)
+            if joker_match:
+                j_name = f"Joker {joker_match.group(1).strip().title()}"
+                if j_name not in detected_jokers:
+                    detected_jokers.append(j_name)
+                line_matched = True
 
         for alias_norm, pname in aliases:
             if re.search(rf"(?<!\w){re.escape(alias_norm)}(?!\w)", norm_line):
@@ -661,7 +975,7 @@ def _render_players_card_preview(
     cols_per_row: int = 5,
 ):
     if not players_list:
-        st.info("Coche les joueurs dans la liste ci-dessus puis clique sur « ✅ Valider la sélection des joueurs » pour charger leurs cartes.")
+        st.info("Coche les joueurs/jokers dans la liste ci-dessus puis clique sur « ✅ Valider la sélection » pour charger leurs cartes.")
         return
 
     cols = st.columns(min(cols_per_row, len(players_list)))
@@ -1174,19 +1488,21 @@ if "ui_card_font_px" not in st.session_state:
 
 all_field_keys, catalog_map = _sync_local_fields_and_load_catalog(fields_sig)
 players_df = _cached_players_df()
-jokers_df = _cached_jokers_df()
+jokers_df = _repair_and_load_jokers()
 states_df = _cached_states_df()
 fp_df = _cached_field_positions_df()
 gen_cfg_df = _cached_generations_cfg_df()
 cards_cfg_df = _cached_cards_cfg_df()
 
 series_choices = list(DEFAULT_SERIES)
-for df_src, col_name in ((cards_cfg_df, "Génération"), (gen_cfg_df, "Génération")):
-    if not df_src.empty and col_name in df_src.columns:
-        for g_val in df_src[col_name].tolist():
-            gs = str(g_val).strip()
-            if gs and gs.lower() not in [s.lower() for s in series_choices]:
-                series_choices.append(gs)
+for df_src in (cards_cfg_df, gen_cfg_df):
+    if df_src is not None and not df_src.empty:
+        for col_name in ("Génération", "Carte"):
+            if col_name in df_src.columns:
+                for g_val in df_src[col_name].tolist():
+                    gs = str(g_val).strip()
+                    if gs and gs.lower() not in [s.lower() for s in series_choices]:
+                        series_choices.append(gs)
 
 _apply_local_font_theme(
     fonts_catalog=fonts_catalog,
@@ -1204,11 +1520,26 @@ tab_match, tab_players, tab_jokers, tab_states, tab_calib, tab_history = st.tabs
 ])
 
 player_names = players_df["Nom du Joueur"].tolist() if not players_df.empty else []
+joker_names = (
+    [
+        str(n).strip()
+        for n in jokers_df["Nom Joker"].tolist()
+        if str(n).strip() and str(n).strip().lower() not in ("nan", "none")
+    ]
+    if not jokers_df.empty and "Nom Joker" in jokers_df.columns
+    else []
+)
+
 photo_lookup = {}
 if not players_df.empty:
     for _, r in players_df.iterrows():
         pname_str = str(r["Nom du Joueur"])
         photo_lookup[pname_str] = bool(_locate_photo_path(r.get("Photo", ""), pname_str, photos_file_index))
+if not jokers_df.empty and "Nom Joker" in jokers_df.columns:
+    for _, r in jokers_df.iterrows():
+        jname_str = str(r.get("Nom Joker", "")).strip()
+        if jname_str:
+            photo_lookup[jname_str] = bool(_locate_photo_path(r.get("Photo", ""), jname_str, photos_file_index))
 
 
 def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fonts) :"):
@@ -1240,6 +1571,7 @@ def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fo
 def _build_pool_from_names(
     names_list: list[str],
     players_df: pd.DataFrame,
+    jokers_df: pd.DataFrame,
     states_df: pd.DataFrame,
     photo_index: dict[str, str],
 ) -> list[dict]:
@@ -1253,12 +1585,38 @@ def _build_pool_from_names(
                 "Collectif": int(r["Modif Collectif"]),
             }
 
-    p_lookup = {r["Nom du Joueur"]: r for _, r in players_df.iterrows()} if not players_df.empty else {}
+    p_lookup = {str(r["Nom du Joueur"]).strip(): r for _, r in players_df.iterrows()} if not players_df.empty else {}
+    j_lookup = (
+        {str(r["Nom Joker"]).strip(): r for _, r in jokers_df.iterrows() if str(r.get("Nom Joker", "")).strip()}
+        if not jokers_df.empty and "Nom Joker" in jokers_df.columns
+        else {}
+    )
+
     built_pool = []
     for pname in names_list:
+        is_joker = False
         row = p_lookup.get(pname)
         if row is None:
+            row = j_lookup.get(pname)
+            is_joker = row is not None
+
+        if row is None:
+            if pname.lower().startswith("joker"):
+                ph_data_url = _get_photo_data_url("", pname, photo_index)
+                built_pool.append({
+                    "Nom": pname,
+                    "Attaque": 5,
+                    "Défense": 5,
+                    "Gardien": 1,
+                    "Collectif": 5,
+                    "Note": 5,
+                    "Photo": "",
+                    "IsJoker": True,
+                    "HasPhoto": bool(ph_data_url),
+                    "_PhotoDataUrl": ph_data_url,
+                })
             continue
+
         st_choice = st.session_state.get(f"pstate_{pname}", "En forme (0)")
         mod = state_map.get(st_choice, {"Attaque": 0, "Défense": 0, "Gardien": 0, "Collectif": 0})
         att = max(1, min(10, int(row["Attaque"]) + mod["Attaque"]))
@@ -1276,6 +1634,7 @@ def _build_pool_from_names(
             "Collectif": col,
             "Note": note,
             "Photo": ph,
+            "IsJoker": is_joker or pname.lower().startswith("joker"),
             "HasPhoto": bool(ph_data_url),
             "_PhotoDataUrl": ph_data_url,
         })
@@ -1296,28 +1655,36 @@ with tab_match:
         wa_c1, wa_c2, wa_c3 = st.columns([1, 1, 2])
         with wa_c1:
             if st.button("🔍 Analyser & Cocher", type="primary", key="btn_parse_wa"):
-                det_p, det_j, unmatched = _parse_whatsapp_attendance(wa_text, players_df)
+                det_p, det_j, unmatched = _parse_whatsapp_attendance(wa_text, players_df, jokers_df)
                 st.session_state["wa_last_players"] = det_p
                 st.session_state["wa_last_jokers"] = det_j
                 st.session_state["wa_last_unmatched"] = unmatched
                 for pname in player_names:
                     st.session_state[f"pchk_{pname}"] = pname in det_p
+                for jname in joker_names:
+                    st.session_state[f"jchk_{jname}"] = jname in det_j
                 st.session_state["match_validated_pool"] = _build_pool_from_names(
-                    det_p, players_df, states_df, photos_file_index
+                    det_p + det_j, players_df, jokers_df, states_df, photos_file_index
                 )
                 st.rerun()
         with wa_c2:
             if st.button("➕ Ajouter aux présents", key="btn_add_wa"):
-                det_p, det_j, unmatched = _parse_whatsapp_attendance(wa_text, players_df)
+                det_p, det_j, unmatched = _parse_whatsapp_attendance(wa_text, players_df, jokers_df)
                 st.session_state["wa_last_players"] = det_p
                 st.session_state["wa_last_jokers"] = det_j
                 st.session_state["wa_last_unmatched"] = unmatched
                 for pname in det_p:
                     if pname in player_names:
                         st.session_state[f"pchk_{pname}"] = True
-                cur_checked = [p for p in player_names if bool(st.session_state.get(f"pchk_{p}", False))]
+                for jname in det_j:
+                    if jname in joker_names:
+                        st.session_state[f"jchk_{jname}"] = True
+                cur_checked = (
+                    [p for p in player_names if bool(st.session_state.get(f"pchk_{p}", False))]
+                    + [j for j in joker_names if bool(st.session_state.get(f"jchk_{j}", False))]
+                )
                 st.session_state["match_validated_pool"] = _build_pool_from_names(
-                    cur_checked, players_df, states_df, photos_file_index
+                    cur_checked, players_df, jokers_df, states_df, photos_file_index
                 )
                 st.rerun()
         with wa_c3:
@@ -1328,9 +1695,9 @@ with tab_match:
                 if st.session_state.get("wa_last_unmatched"):
                     st.caption(f"Lignes non reconnues : {' | '.join(st.session_state['wa_last_unmatched'])}")
 
-    with st.expander("📋 Liste des joueurs à cliquer (icône 📷 si photo présente)", expanded=True):
+    with st.expander("📋 Liste des joueurs & jokers à cliquer (icône 📷 si photo présente)", expanded=True):
         search_q = st.text_input(
-            "Filtrer un joueur / surnom :",
+            "Filtrer un joueur / surnom / joker :",
             value="",
             placeholder="Tape un nom...",
             key="quick_player_filter",
@@ -1357,7 +1724,27 @@ with tab_match:
                 with grid_cols[idx % 5]:
                     st.checkbox(lbl, key=chk_key)
 
-        checked_now = [pname for pname in player_names if bool(st.session_state.get(f"pchk_{pname}", False))]
+        if joker_names:
+            filtered_jokers = [
+                j for j in joker_names
+                if not search_q or search_q in j.lower()
+            ]
+            if filtered_jokers:
+                st.markdown("**🃏 Jokers disponibles :**")
+                j_cols = st.columns(5)
+                for idx, jname in enumerate(filtered_jokers):
+                    jchk_key = f"jchk_{jname}"
+                    if jchk_key not in st.session_state:
+                        st.session_state[jchk_key] = False
+                    has_ph = photo_lookup.get(jname, False)
+                    lbl = f"🃏 {jname} 📷" if has_ph else f"🃏 {jname}"
+                    with j_cols[idx % 5]:
+                        st.checkbox(lbl, key=jchk_key)
+
+        checked_now = (
+            [pname for pname in player_names if bool(st.session_state.get(f"pchk_{pname}", False))]
+            + [jname for jname in joker_names if bool(st.session_state.get(f"jchk_{jname}", False))]
+        )
 
         state_options = ["En forme (0)"] + (states_df["État / Blessure"].tolist() if not states_df.empty else [])
         if checked_now:
@@ -1375,20 +1762,20 @@ with tab_match:
         val_c1, val_c2 = st.columns([1.6, 2.4])
         with val_c1:
             if st.button(
-                f"✅ Valider la sélection des joueurs ({len(checked_now)})",
+                f"✅ Valider la sélection ({len(checked_now)})",
                 type="primary",
                 key="btn_validate_players_selection",
             ):
                 st.session_state["match_validated_pool"] = _build_pool_from_names(
-                    checked_now, players_df, states_df, photos_file_index
+                    checked_now, players_df, jokers_df, states_df, photos_file_index
                 )
         with val_c2:
             validated_pool = st.session_state.get("match_validated_pool", [])
             validated_names = [p["Nom"] for p in validated_pool]
             if set(checked_now) != set(validated_names):
-                st.caption("⚠️ Sélection modifiée : clique sur **Valider la sélection des joueurs** pour charger les cartes.")
+                st.caption("⚠️ Sélection modifiée : clique sur **Valider la sélection** pour charger les cartes.")
             elif validated_names:
-                st.caption(f"✔️ {len(validated_names)} joueur(s) validé(s) : {', '.join(validated_names)}")
+                st.caption(f"✔️ {len(validated_names)} convoqué(s) validé(s) : {', '.join(validated_names)}")
 
     pool = st.session_state.get("match_validated_pool", [])
 
@@ -1511,8 +1898,18 @@ with tab_match:
 # ==============================================================================
 with tab_players:
     st.subheader("👥 Base des Joueurs")
-    with_photo_cnt = sum(1 for v in photo_lookup.values() if v)
-    st.caption(f"Total joueurs : {len(players_df)} — Avec photo trouvée (📷) : {with_photo_cnt}")
+    pl_c1, pl_c2 = st.columns([1.8, 3.2])
+    with pl_c1:
+        if st.button("🔄 Réimporter depuis Excel", key="btn_reimport_players_xl"):
+            ok, msg = _import_players_from_local_excel()
+            if ok:
+                st.success(msg)
+                st.rerun()
+            else:
+                st.warning(msg)
+    with pl_c2:
+        with_photo_cnt = sum(1 for pname in player_names if photo_lookup.get(pname, False))
+        st.caption(f"Total joueurs : {len(players_df)} — Avec photo trouvée (📷) : {with_photo_cnt}")
 
     edited_players = st.data_editor(
         players_df,
@@ -1531,6 +1928,18 @@ with tab_players:
 # ==============================================================================
 with tab_jokers:
     st.subheader("🃏 Base des Jokers")
+    jk_c1, jk_c2 = st.columns([1.8, 3.2])
+    with jk_c1:
+        if st.button("🔄 Réimporter depuis Excel", key="btn_reimport_jokers_xl"):
+            ok, msg = _import_jokers_from_local_excel()
+            if ok:
+                st.success(msg)
+                st.rerun()
+            else:
+                st.warning(msg)
+    with jk_c2:
+        st.caption(f"Total jokers enregistrés : {len(joker_names)}")
+
     edited_jokers = st.data_editor(
         jokers_df,
         num_rows="dynamic",
@@ -1762,13 +2171,12 @@ with tab_calib:
     with sub_t2:
         st.caption("Positionnement photo dans la carte (`Taille (%)`, `Pos_X (%)`, `Pos_Y (%)`) pour chaque génération (`card`, `fc-26`, `fc-27`, `fut-20`..`fut-25`).")
         if st.button("📥 Importer depuis database_cartes_config.xlsx", key="btn_imp_gen_excel"):
-            res = import_generations_config_excel(force_overwrite=True)
-            _invalidate_data_caches()
-            if res.get("error"):
-                st.error(res["error"])
-            else:
-                st.success(f"Configuration importée ({res.get('imported', 0)} ligne(s)).")
+            ok, msg = _repair_and_import_cards_config()
+            if ok:
+                st.success(msg)
                 st.rerun()
+            else:
+                st.error(msg)
 
         edited_cards_cfg = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_cfg_editor")
         if st.button("💾 Sauvegarder config cartes", key="btn_save_cards_cfg"):
@@ -1876,13 +2284,15 @@ with tab_history:
             st.session_state["hist_rendered_series"] = u_series
             st.session_state["hist_show_rendered_field"] = True
 
-        def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], u_series: str):
-            merged_names = [p["Nom"] for p in all_p if p["Nom"] in valid_names]
-            merged_set = set(merged_names)
+        def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], valid_jokers: list[str], u_series: str):
+            merged_p = [p["Nom"] for p in all_p if p["Nom"] in valid_names]
+            merged_j = [p["Nom"] for p in all_p if p["Nom"] in valid_jokers]
             for pname in valid_names:
-                st.session_state[f"pchk_{pname}"] = pname in merged_set
+                st.session_state[f"pchk_{pname}"] = pname in merged_p
+            for jname in valid_jokers:
+                st.session_state[f"jchk_{jname}"] = jname in merged_j
             st.session_state["match_validated_pool"] = _build_pool_from_names(
-                merged_names, players_df, states_df, photos_file_index
+                merged_p + merged_j, players_df, jokers_df, states_df, photos_file_index
             )
             st.session_state["team1_comp"] = t1_list
             st.session_state["team2_comp"] = t2_list
@@ -1904,7 +2314,7 @@ with tab_history:
                 "📤 Charger dans Composition & Match",
                 key="btn_hist_to_match",
                 on_click=_cb_send_history_to_match,
-                args=(cand_t1, cand_t2, cand_all_players, player_names, h_series),
+                args=(cand_t1, cand_t2, cand_all_players, player_names, joker_names, h_series),
             )
 
         if st.session_state.pop("hist_loaded_notice", False):
