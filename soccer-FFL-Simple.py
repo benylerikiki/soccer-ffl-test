@@ -3107,29 +3107,46 @@ with tab_calib:
                     _invalidate_data_caches()
                     st.rerun()
 
-            slot_label_map = {s[0]: s[1] for s in DEFAULT_SLOTS}
+           slot_label_map = {s[0]: s[1] for s in DEFAULT_SLOTS}
             slot_ids_list = [s[0] for s in DEFAULT_SLOTS]
             active_slot_key = f"calib_active_slot_{selected_key}"
+
+            # Application différée (avant instanciation des widgets) d'un éventuel glisser-déposer
+            pending_slot_key = f"_pending_slot_{selected_key}"
+            if pending_slot_key in st.session_state:
+                p_slot = st.session_state.pop(pending_slot_key)
+                if p_slot in slot_ids_list:
+                    st.session_state[active_slot_key] = p_slot
+
             if active_slot_key not in st.session_state:
                 st.session_state[active_slot_key] = slot_ids_list[0]
 
-            cur_slot = st.session_state[active_slot_key]
-            x_key = f"calib_x_{selected_key}_{cur_slot}"
-            y_key = f"calib_y_{selected_key}_{cur_slot}"
-            sc_key = f"calib_sc_{selected_key}_{cur_slot}"
+            preview_slot = st.session_state[active_slot_key]
+            for sid in slot_ids_list:
+                px_k = f"_pending_x_{selected_key}_{sid}"
+                py_k = f"_pending_y_{selected_key}_{sid}"
+                wx_k = f"calib_x_{selected_key}_{sid}"
+                wy_k = f"calib_y_{selected_key}_{sid}"
+                if px_k in st.session_state:
+                    st.session_state[wx_k] = float(st.session_state.pop(px_k))
+                elif wx_k not in st.session_state:
+                    st.session_state[wx_k] = float(pos_dict[sid]["x"])
 
-            if x_key not in st.session_state:
-                st.session_state[x_key] = float(pos_dict[cur_slot]["x"])
-            if y_key not in st.session_state:
-                st.session_state[y_key] = float(pos_dict[cur_slot]["y"])
-            if sc_key not in st.session_state:
-                st.session_state[sc_key] = float(pos_dict[cur_slot]["scale"])
+                if py_k in st.session_state:
+                    st.session_state[wy_k] = float(st.session_state.pop(py_k))
+                elif wy_k not in st.session_state:
+                    st.session_state[wy_k] = float(pos_dict[sid]["y"])
+
+                wsc_k = f"calib_sc_{selected_key}_{sid}"
+                if wsc_k not in st.session_state:
+                    st.session_state[wsc_k] = float(pos_dict[sid]["scale"])
 
             s_c1, s_c2, s_c3, s_c4 = st.columns([2, 1, 1, 1])
             with s_c1:
                 active_slot = st.selectbox(
                     "Poste à ajuster :",
                     options=slot_ids_list,
+                    index=slot_ids_list.index(preview_slot) if preview_slot in slot_ids_list else 0,
                     format_func=lambda sid: slot_label_map[sid],
                     key=active_slot_key,
                 )
@@ -3194,14 +3211,14 @@ with tab_calib:
                 if st.session_state.get(drag_seq_key) != new_seq:
                     st.session_state[drag_seq_key] = new_seq
                     moved_slot = str(drag_field_res["id"])
-                    new_x = float(drag_field_res["x"])
-                    new_y = float(drag_field_res["y"])
+                    new_x = max(5.0, min(95.0, float(drag_field_res["x"])))
+                    new_y = max(5.0, min(95.0, float(drag_field_res["y"])))
                     pos_dict[moved_slot]["x"] = new_x
                     pos_dict[moved_slot]["y"] = new_y
                     st.session_state[mem_slots_key] = pos_dict
-                    st.session_state[active_slot_key] = moved_slot
-                    st.session_state[f"calib_x_{selected_key}_{moved_slot}"] = new_x
-                    st.session_state[f"calib_y_{selected_key}_{moved_slot}"] = new_y
+                    st.session_state[pending_slot_key] = moved_slot
+                    st.session_state[f"_pending_x_{selected_key}_{moved_slot}"] = new_x
+                    st.session_state[f"_pending_y_{selected_key}_{moved_slot}"] = new_y
                     st.rerun()
 
             save_c1, save_c2 = st.columns([1, 1])
