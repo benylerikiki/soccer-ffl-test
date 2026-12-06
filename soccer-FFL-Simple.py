@@ -1156,7 +1156,6 @@ def _scan_card_images(_sig: tuple = ()) -> dict[str, str]:
 
 @st.cache_data(show_spinner=False)
 def _scan_card_files_by_series(_sig: tuple = ()) -> dict[str, list[str]]:
-    """Regroupe les chemins de fichiers de cartes par série (ex: 'fut-22', 'fut-23', 'card', etc.)."""
     grouped: dict[str, list[str]] = {}
     exts = {".png", ".jpg", ".jpeg", ".webp"}
 
@@ -1196,10 +1195,6 @@ def _get_three_distinct_cards_for_series(
     series_files_map: dict[str, list[str]],
     roll_seed: int = 0,
 ) -> dict[str, str]:
-    """Retourne un dictionnaire {'t1': data_url, 't2': data_url, 'joker': data_url} avec 3 cartes distinctes.
-    - Pour 'card' : strictement card_blue.png, card_red.png, card_yellow.png.
-    - Pour une série FUT/FC : pioche 3 visuels distincts parmi les fichiers de cette série.
-    """
     s = str(series_label or "card").strip().lower()
 
     if s == "card":
@@ -1258,7 +1253,6 @@ def _get_three_distinct_card_paths_for_series(
     series_files_map: dict[str, list[str]],
     roll_seed: int = 0,
 ) -> dict[str, str]:
-    """Même sélection de 3 cartes distinctes, en retournant les chemins fichiers pour le rendu PNG PIL."""
     s = str(series_label or "card").strip().lower()
 
     def _find_exact(names: list[str]) -> str:
@@ -1647,7 +1641,6 @@ def _render_series_three_cards_preview(
     font_px: int = 12,
     roll_seed: int = 0,
 ):
-    """Affiche uniquement les 3 cartes modèles distinctes (Équipe 1, Équipe 2, Joker) sans joueurs."""
     role_cards = _get_three_distinct_cards_for_series(
         series_label=series_label,
         card_images_map=card_images_map,
@@ -1694,7 +1687,6 @@ def _render_empty_field_preview(
     cat_map: dict,
     height_px: int = 560,
 ):
-    """Affiche uniquement le visuel du terrain sélectionné, sans aucune carte."""
     info = cat_map.get(field_key, {})
     title = info.get("display_name") or os.path.splitext(field_key)[0]
     img_src = resolve_field_image_src(field_key, info.get("image_b64", ""), FIELDS_DIR)
@@ -1817,14 +1809,14 @@ def _render_field_composition(
             photo_cfg=photo_cfg,
             photo_index=photo_index,
             font_px=card_title_px,
-            extra_style="width:100%;height:100%;",
+            extra_style="width:100%;height:100%;overflow:hidden;",
             card_role=slot_role,
             roll_seed=roll_seed,
         )
 
         drag_attrs = (
             f"data-drag-id='{slot_id}' data-label='{slot_lbl}' data-x='{x}' data-y='{y}' "
-            "data-min-x='0' data-max-x='100' data-min-y='0' data-max-y='100'"
+            "data-min-x='5' data-max-x='95' data-min-y='5' data-max-y='95'"
             if interactive_drag
             else ""
         )
@@ -1832,7 +1824,7 @@ def _render_field_composition(
 
         overlay_parts.append(
             f"<div {drag_attrs} class='slot-wrapper' style='position:absolute;transform:translate(-50%,-50%);"
-            f"left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;z-index:{z_idx};{active_outline}{ptr_css}'>"
+            f"left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;overflow:hidden;z-index:{z_idx};{active_outline}{ptr_css}'>"
             f"{card_inner}"
             f"</div>"
         )
@@ -3107,11 +3099,10 @@ with tab_calib:
                     _invalidate_data_caches()
                     st.rerun()
 
-           slot_label_map = {s[0]: s[1] for s in DEFAULT_SLOTS}
+            slot_label_map = {s[0]: s[1] for s in DEFAULT_SLOTS}
             slot_ids_list = [s[0] for s in DEFAULT_SLOTS]
             active_slot_key = f"calib_active_slot_{selected_key}"
 
-            # Application différée (avant instanciation des widgets) d'un éventuel glisser-déposer
             pending_slot_key = f"_pending_slot_{selected_key}"
             if pending_slot_key in st.session_state:
                 p_slot = st.session_state.pop(pending_slot_key)
@@ -3275,7 +3266,7 @@ with tab_calib:
         preview_display_name = custom_override_name.strip() or selected_sample_name
         cur_gen_cfg = _get_card_photo_placement(calib_target_gen, cards_cfg_df)
 
-       k_ph_size = f"cfg_ph_size_{calib_target_gen}"
+        k_ph_size = f"cfg_ph_size_{calib_target_gen}"
         k_ph_x = f"cfg_ph_x_{calib_target_gen}"
         k_ph_y = f"cfg_ph_y_{calib_target_gen}"
         k_nm_size = f"cfg_nm_size_{calib_target_gen}"
@@ -3291,19 +3282,6 @@ with tab_calib:
         for p_key, target_w_key in pending_map.items():
             if p_key in st.session_state:
                 st.session_state[target_w_key] = float(st.session_state.pop(p_key))
-
-        if k_ph_size not in st.session_state:
-            st.session_state[k_ph_size] = float(max(30.0, min(110.0, cur_gen_cfg["size_pct"])))
-        if k_ph_x not in st.session_state:
-            st.session_state[k_ph_x] = float(max(10.0, min(90.0, cur_gen_cfg["x_pct"])))
-        if k_ph_y not in st.session_state:
-            st.session_state[k_ph_y] = float(max(10.0, min(80.0, cur_gen_cfg["y_pct"])))
-        if k_nm_size not in st.session_state:
-            st.session_state[k_nm_size] = float(max(8.0, min(36.0, cur_gen_cfg["name_size_px"])))
-        if k_nm_x not in st.session_state:
-            st.session_state[k_nm_x] = float(max(10.0, min(90.0, cur_gen_cfg["name_x_pct"])))
-        if k_nm_y not in st.session_state:
-            st.session_state[k_nm_y] = float(max(50.0, min(98.0, cur_gen_cfg["name_y_pct"])))
 
         if k_ph_size not in st.session_state:
             st.session_state[k_ph_size] = float(max(30.0, min(110.0, cur_gen_cfg["size_pct"])))
@@ -3496,11 +3474,11 @@ with tab_calib:
                 if st.session_state.get(card_seq_key) != new_seq:
                     st.session_state[card_seq_key] = new_seq
                     if drag_card_res["id"] == "photo":
-                        st.session_state[k_ph_x] = float(drag_card_res["x"])
-                        st.session_state[k_ph_y] = float(drag_card_res["y"])
+                        st.session_state[f"_p_ph_x_{calib_target_gen}"] = float(drag_card_res["x"])
+                        st.session_state[f"_p_ph_y_{calib_target_gen}"] = float(drag_card_res["y"])
                     elif drag_card_res["id"] == "name":
-                        st.session_state[k_nm_x] = float(drag_card_res["x"])
-                        st.session_state[k_nm_y] = float(drag_card_res["y"])
+                        st.session_state[f"_p_nm_x_{calib_target_gen}"] = float(drag_card_res["x"])
+                        st.session_state[f"_p_nm_y_{calib_target_gen}"] = float(drag_card_res["y"])
                     st.rerun()
 
         st.divider()
