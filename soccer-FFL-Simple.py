@@ -100,57 +100,36 @@ def _render_home_screen() -> bool:
         return True
 
     intro_path = _find_intro_image_path()
-    intro_src = _load_intro_data_url(intro_path, os.path.getmtime(intro_path)) if intro_path else ""
 
-    st.markdown(
-        """
-        <style>
-        .ffl-intro-wrapper {
-            width: 100%;
-            max-width: 520px;
-            margin: 0.5rem auto 0 auto;
-        }
-        .ffl-intro-wrapper img.ffl-intro-img {
-            width: 100% !important;
-            max-width: 100% !important;
-            height: auto !important;
-            display: block !important;
-            border-radius: 14px 14px 4px 4px;
-            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-            margin-bottom: 10px;
-        }
-        /* Cible uniquement le bouton à l'intérieur de notre zone intro */
-        .ffl-intro-wrapper ~ div[data-testid="stButton"],
-        div[data-testid="stElementContainer"]:has(.ffl-intro-wrapper) + div[data-testid="stElementContainer"] div[data-testid="stButton"] {
-            width: 100% !important;
-            max-width: 520px !important;
-            margin: 0 auto !important;
-        }
-        div[data-testid="stElementContainer"]:has(.ffl-intro-wrapper) + div[data-testid="stElementContainer"] div[data-testid="stButton"] > button {
-            width: 100% !important;
-            min-width: 100% !important;
-            font-size: 1.05rem;
-            font-weight: 700;
-            padding: 0.72rem 1.2rem;
-            border-radius: 12px;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    if intro_src:
+    # La colonne du milieu définit la largeur commune exacte de l'image et du bouton
+    _, center_col, _ = st.columns([1, 1.35, 1])
+    with center_col:
         st.markdown(
-            f"<div class='ffl-intro-wrapper'><img class='ffl-intro-img' src='{intro_src}' alt='Soccer 5 — Du jeu, du fun et l’apéro !' /></div>",
+            """
+            <style>
+            div[data-testid="stImage"] img {
+                border-radius: 14px;
+                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+            }
+            div[data-testid="stButton"] button[kind="primary"] {
+                font-size: 1.1rem;
+                font-weight: 700;
+                padding: 0.75rem 1rem;
+                border-radius: 12px;
+            }
+            </style>
+            """,
             unsafe_allow_html=True,
         )
-    else:
-        st.markdown("<div class='ffl-intro-wrapper'></div>", unsafe_allow_html=True)
-        st.warning("Fichier `Intro.jpeg` introuvable à la racine du dépôt.")
 
-    if st.button("Entrez faire votre Kompo", type="primary", key="btn_enter_kompo"):
-        st.session_state["home_entered"] = True
-        st.rerun()
+        if intro_path:
+            st.image(intro_path, use_container_width=True)
+        else:
+            st.warning("Fichier `Intro.jpeg` introuvable à la racine du dépôt.")
+
+        if st.button("Entrez faire votre Kompo", type="primary", use_container_width=True, key="btn_enter_kompo"):
+            st.session_state["home_entered"] = True
+            st.rerun()
 
     st.stop()
     return False
