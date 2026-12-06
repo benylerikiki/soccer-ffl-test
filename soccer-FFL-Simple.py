@@ -102,50 +102,55 @@ def _render_home_screen() -> bool:
     intro_path = _find_intro_image_path()
     intro_src = _load_intro_data_url(intro_path, os.path.getmtime(intro_path)) if intro_path else ""
 
-    _, center_col, _ = st.columns([1, 1.4, 1])
-    with center_col:
+    st.markdown(
+        """
+        <style>
+        .ffl-intro-wrapper {
+            width: 100%;
+            max-width: 520px;
+            margin: 0.5rem auto 0 auto;
+        }
+        .ffl-intro-wrapper img.ffl-intro-img {
+            width: 100% !important;
+            max-width: 100% !important;
+            height: auto !important;
+            display: block !important;
+            border-radius: 14px 14px 4px 4px;
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+            margin-bottom: 10px;
+        }
+        /* Cible uniquement le bouton à l'intérieur de notre zone intro */
+        .ffl-intro-wrapper ~ div[data-testid="stButton"],
+        div[data-testid="stElementContainer"]:has(.ffl-intro-wrapper) + div[data-testid="stElementContainer"] div[data-testid="stButton"] {
+            width: 100% !important;
+            max-width: 520px !important;
+            margin: 0 auto !important;
+        }
+        div[data-testid="stElementContainer"]:has(.ffl-intro-wrapper) + div[data-testid="stElementContainer"] div[data-testid="stButton"] > button {
+            width: 100% !important;
+            min-width: 100% !important;
+            font-size: 1.05rem;
+            font-weight: 700;
+            padding: 0.72rem 1.2rem;
+            border-radius: 12px;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if intro_src:
         st.markdown(
-            """
-            <style>
-            .ffl-intro-box {
-                width: 100%;
-                max-width: 520px;
-                margin: 0 auto 0.5rem auto;
-            }
-            .ffl-intro-box img {
-                width: 100%;
-                height: auto;
-                display: block;
-                border-radius: 14px;
-                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-            }
-            div[data-testid="stButton"]:has(button[kind="primary"]) {
-                max-width: 520px;
-                margin: 0 auto;
-            }
-            div[data-testid="stButton"]:has(button[kind="primary"]) > button {
-                width: 100%;
-                font-size: 1.05rem;
-                font-weight: 700;
-                padding: 0.7rem 1.2rem;
-                border-radius: 12px;
-            }
-            </style>
-            """,
+            f"<div class='ffl-intro-wrapper'><img class='ffl-intro-img' src='{intro_src}' alt='Soccer 5 — Du jeu, du fun et l’apéro !' /></div>",
             unsafe_allow_html=True,
         )
+    else:
+        st.markdown("<div class='ffl-intro-wrapper'></div>", unsafe_allow_html=True)
+        st.warning("Fichier `Intro.jpeg` introuvable à la racine du dépôt.")
 
-        if intro_src:
-            st.markdown(
-                f"<div class='ffl-intro-box'><img src='{intro_src}' alt='Soccer 5 — Du jeu, du fun et l’apéro !' /></div>",
-                unsafe_allow_html=True,
-            )
-        else:
-            st.warning("Fichier `Intro.jpeg` introuvable à la racine du dépôt.")
-
-        if st.button("Entrez faire votre Kompo", type="primary", key="btn_enter_kompo"):
-            st.session_state["home_entered"] = True
-            st.rerun()
+    if st.button("Entrez faire votre Kompo", type="primary", key="btn_enter_kompo"):
+        st.session_state["home_entered"] = True
+        st.rerun()
 
     st.stop()
     return False
