@@ -43,6 +43,15 @@ PHOTOS_DIRS = ["photo_joueur", "photos", "images", "joueurs", "."]
 CARD_DIRS = ["carte_fut", "cards_fut", "."]
 DEFAULT_FONT_FILENAME = "Dusha-FIFA WorldCup 2018.ttf"
 
+INTRO_CANDIDATES = [
+    "Intro.jpeg",
+    "Intro.jpg",
+    "intro.jpeg",
+    "intro.jpg",
+    os.path.join("images", "Intro.jpeg"),
+    os.path.join("assets", "Intro.jpeg"),
+]
+
 os.makedirs(FIELDS_DIR, exist_ok=True)
 os.makedirs(FONTS_DIR, exist_ok=True)
 
@@ -68,6 +77,81 @@ st.set_page_config(
 )
 
 init_database()
+
+
+def _find_intro_image_path() -> str:
+    for p in INTRO_CANDIDATES:
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+@st.cache_data(show_spinner=False)
+def _load_intro_data_url(fpath: str, mtime: float) -> str:
+    ext = os.path.splitext(fpath)[1].lower()
+    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+    with open(fpath, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def _render_home_screen() -> bool:
+    if st.session_state.get("home_entered", False):
+        return True
+
+    intro_path = _find_intro_image_path()
+    intro_src = _load_intro_data_url(intro_path, os.path.getmtime(intro_path)) if intro_path else ""
+
+    _, center_col, _ = st.columns([1, 1.4, 1])
+    with center_col:
+        st.markdown(
+            """
+            <style>
+            .ffl-intro-box {
+                width: 100%;
+                max-width: 520px;
+                margin: 0 auto 0.5rem auto;
+            }
+            .ffl-intro-box img {
+                width: 100%;
+                height: auto;
+                display: block;
+                border-radius: 14px;
+                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+            }
+            div[data-testid="stButton"]:has(button[kind="primary"]) {
+                max-width: 520px;
+                margin: 0 auto;
+            }
+            div[data-testid="stButton"]:has(button[kind="primary"]) > button {
+                width: 100%;
+                font-size: 1.05rem;
+                font-weight: 700;
+                padding: 0.7rem 1.2rem;
+                border-radius: 12px;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        if intro_src:
+            st.markdown(
+                f"<div class='ffl-intro-box'><img src='{intro_src}' alt='Soccer 5 — Du jeu, du fun et l’apéro !' /></div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.warning("Fichier `Intro.jpeg` introuvable à la racine du dépôt.")
+
+        if st.button("Entrez faire votre Kompo", type="primary", key="btn_enter_kompo"):
+            st.session_state["home_entered"] = True
+            st.rerun()
+
+    st.stop()
+    return False
+
+
+_render_home_screen()
 
 
 def _normalize_token(txt: str) -> str:
@@ -155,7 +239,6 @@ def _dir_signature(folders: list[str]) -> tuple:
 
 @st.cache_data(show_spinner=False)
 def _build_photos_file_index(_sig: tuple = ()) -> dict[str, str]:
-    """Indexe en une passe tous les chemins de fichiers photos disponibles (sans les lire)."""
     index: dict[str, str] = {}
     exts = {".png", ".jpg", ".jpeg", ".webp"}
     for folder in PHOTOS_DIRS:
@@ -810,7 +893,13 @@ def _normalize_history_team_list(
     return fallback
 
 
-st.title("⚽ Soccer FFL Kompo")
+top_bar_l, top_bar_r = st.columns([5, 1.2])
+with top_bar_l:
+    st.title("⚽ Soccer FFL Kompo")
+with top_bar_r:
+    if st.button("🏠 Accueil", key="btn_back_home"):
+        st.session_state["home_entered"] = False
+        st.rerun()
 
 fonts_sig = _dir_signature([FONTS_DIR])
 cards_sig = _dir_signature(CARD_DIRS)
@@ -1050,7 +1139,7 @@ with tab_match:
             validated_pool = st.session_state.get("match_validated_pool", [])
             validated_names = [p["Nom"] for p in validated_pool]
             if set(checked_now) != set(validated_names):
-                st.caption("⚠️ Sélection modifiée : clique sur **Valider la sélection des joueurs** pour mettre à jour les cartes.")
+                st.caption("⚠️ Sélection modifiée : clique sur **Valider la sélection des joueurs** pour charger les cartes.")
             elif validated_names:
                 st.caption(f"✔️ {len(validated_names)} joueur(s) validé(s) : {', '.join(validated_names)}")
 
