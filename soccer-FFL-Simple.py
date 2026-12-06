@@ -68,16 +68,16 @@ os.makedirs(DRAG_COMP_DIR, exist_ok=True)
 os.makedirs(FONT_PICKER_DIR, exist_ok=True)
 
 DEFAULT_SLOTS = [
-    ("T1_1", "Équipe 1 — Poste 1", 12.0, 22.0, 1.0),
-    ("T1_2", "Équipe 1 — Poste 2", 26.0, 32.0, 1.0),
-    ("T1_3", "Équipe 1 — Poste 3", 26.0, 68.0, 1.0),
-    ("T1_4", "Équipe 1 — Poste 4", 42.0, 26.0, 1.0),
-    ("T1_5", "Équipe 1 — Poste 5", 42.0, 74.0, 1.0),
-    ("T2_1", "Équipe 2 — Poste 1", 88.0, 78.0, 1.0),
-    ("T2_2", "Équipe 2 — Poste 2", 74.0, 68.0, 1.0),
-    ("T2_3", "Équipe 2 — Poste 3", 74.0, 32.0, 1.0),
-    ("T2_4", "Équipe 2 — Poste 4", 58.0, 74.0, 1.0),
-    ("T2_5", "Équipe 2 — Poste 5", 58.0, 26.0, 1.0),
+    ("T1_1", "Équipe 1 — Poste 1", 14.0, 24.0, 1.0),
+    ("T1_2", "Équipe 1 — Poste 2", 28.0, 34.0, 1.0),
+    ("T1_3", "Équipe 1 — Poste 3", 28.0, 68.0, 1.0),
+    ("T1_4", "Équipe 1 — Poste 4", 42.0, 28.0, 1.0),
+    ("T1_5", "Équipe 1 — Poste 5", 42.0, 72.0, 1.0),
+    ("T2_1", "Équipe 2 — Poste 1", 86.0, 76.0, 1.0),
+    ("T2_2", "Équipe 2 — Poste 2", 72.0, 66.0, 1.0),
+    ("T2_3", "Équipe 2 — Poste 3", 72.0, 32.0, 1.0),
+    ("T2_4", "Équipe 2 — Poste 4", 58.0, 72.0, 1.0),
+    ("T2_5", "Équipe 2 — Poste 5", 58.0, 28.0, 1.0),
 ]
 
 DEFAULT_SERIES = ["card", "fc-26", "fc-27", "fut-20", "fut-21", "fut-22", "fut-23", "fut-24", "fut-25"]
@@ -664,6 +664,7 @@ def _invalidate_data_caches():
     _cached_cards_cfg_df.clear()
     _cached_history_df.clear()
     _sync_local_fields_and_load_catalog.clear()
+    st.session_state["cards_cfg_editor_nonce"] = int(st.session_state.get("cards_cfg_editor_nonce", 0)) + 1
 
 
 # ==============================================================================
@@ -1590,15 +1591,15 @@ def _build_raw_card_html(
         photo_index,
     )
 
-    p_size = float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))
-    p_x = float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))
-    p_y = float(photo_cfg.get("y_pct", DEFAULT_PHOTO_Y_PCT))
+    p_size = max(10.0, min(130.0, float(photo_cfg.get("size_pct", DEFAULT_PHOTO_SIZE_PCT))))
+    p_x = max(0.0, min(100.0, float(photo_cfg.get("x_pct", DEFAULT_PHOTO_X_PCT))))
+    p_y = max(0.0, min(100.0, float(photo_cfg.get("y_pct", DEFAULT_PHOTO_Y_PCT))))
 
     cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
-    scale_factor = (float(font_px) / 12.0) * 0.72 if font_px else 0.72
-    name_px = max(7, int(round(cfg_name_px * scale_factor)))
-    name_x = float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))
-    name_y = float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))
+    scale_factor = (float(font_px) / 12.0) * 0.85 if font_px else 0.85
+    name_px = max(9, int(round(cfg_name_px * scale_factor)))
+    name_x = max(5.0, min(95.0, float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))))
+    name_y = max(5.0, min(98.0, float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))))
 
     bg_img_html = (
         f"<img src='{card_bg_src}' alt='{series_label}' "
@@ -1627,7 +1628,7 @@ def _build_raw_card_html(
     photo_html = (
         f"<img {photo_drag_attrs} src='{photo_src}' alt='{nom_raw}' "
         f"style='position:absolute;left:{p_x}%;top:{p_y}%;width:{p_size}%;height:auto;"
-        f"max-height:60%;object-fit:contain;transform:translate(-50%,-50%);z-index:2;{photo_ptr_style}' />"
+        f"max-height:62%;object-fit:contain;transform:translate(-50%,-50%);z-index:2;{photo_ptr_style}' />"
         if photo_src
         else ""
     )
@@ -1672,8 +1673,8 @@ def _render_series_three_cards_preview(
     for col, (role_key, role_txt) in zip([c1, c2, c3], roles):
         bg_src = role_cards.get(role_key, "")
         cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
-        scale_factor = (float(font_px) / 12.0) * 0.72 if font_px else 0.72
-        name_px = max(8, int(round(cfg_name_px * scale_factor)))
+        scale_factor = (float(font_px) / 12.0) * 0.85 if font_px else 0.85
+        name_px = max(9, int(round(cfg_name_px * scale_factor)))
         name_x = float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))
         name_y = float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))
 
@@ -1709,7 +1710,7 @@ def _render_empty_field_preview(
     if img_src:
         img_tag = (
             f"<img src='{img_src}' alt='{title}' "
-            "style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;' />"
+            "style='position:absolute;inset:0;width:100%;height:100%;object-fit:fill;display:block;pointer-events:none;' />"
         )
     else:
         img_tag = (
@@ -1719,7 +1720,7 @@ def _render_empty_field_preview(
     full_html = (
         "<!DOCTYPE html><html><head><style>"
         "html, body { margin:0; padding:0; width:100%; height:100%; background:transparent; overflow:hidden; }"
-        ".field-stage { position:relative; width:100%; max-width:1280px; height:100%; margin:0 auto; "
+        ".field-stage { position:relative; width:100%; max-width:1120px; height:100%; margin:0 auto; "
         "border-radius:14px; overflow:hidden; background:transparent; }"
         "</style></head><body>"
         f"<div class='field-stage'>{img_tag}</div>"
@@ -1809,10 +1810,10 @@ def _render_field_composition(
         p_data = assignments[slot_id]
         slot_role = "t1" if slot_id.startswith("T1_") else "t2"
         p_cfg = pos_dict.get(slot_id, {})
-        x = float(p_cfg.get("x", def_x))
-        y = float(p_cfg.get("y", def_y))
-        scale = float(p_cfg.get("scale", def_scale))
-        w_pct = float(card_size_pct) * scale
+        x = max(8.0, min(92.0, float(p_cfg.get("x", def_x))))
+        y = max(10.0, min(90.0, float(p_cfg.get("y", def_y))))
+        scale = max(0.5, min(1.6, float(p_cfg.get("scale", def_scale))))
+        w_pct = max(4.0, min(18.0, float(card_size_pct) * scale))
         is_active = active_slot is not None and slot_id == active_slot
         z_idx = 25 if is_active else 10
         active_outline = "outline:1px dashed #00f0ff;" if is_active else ""
@@ -1832,7 +1833,7 @@ def _render_field_composition(
 
         drag_attrs = (
             f"data-drag-id='{slot_id}' data-label='{slot_lbl}' data-x='{x}' data-y='{y}' "
-            "data-min-x='5' data-max-x='95' data-min-y='5' data-max-y='95'"
+            "data-min-x='8' data-max-x='92' data-min-y='10' data-max-y='90'"
             if interactive_drag
             else ""
         )
@@ -1840,7 +1841,7 @@ def _render_field_composition(
 
         overlay_parts.append(
             f"<div {drag_attrs} class='slot-wrapper' style='position:absolute;transform:translate(-50%,-50%);"
-            f"left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;overflow:hidden;z-index:{z_idx};{active_outline}{ptr_css}'>"
+            f"left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;max-height:36%;overflow:hidden;z-index:{z_idx};{active_outline}{ptr_css}'>"
             f"{card_inner}"
             f"</div>"
         )
@@ -1854,7 +1855,7 @@ def _render_field_composition(
     if img_src:
         img_tag = (
             f"<img src='{img_src}' alt='{title}' "
-            "style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;z-index:1;' />"
+            "style='position:absolute;inset:0;width:100%;height:100%;object-fit:fill;display:block;pointer-events:none;z-index:1;' />"
         )
     else:
         img_tag = (
@@ -1870,7 +1871,7 @@ def _render_field_composition(
         return _drag_stage_widget(
             html=inner_html,
             height=height_px,
-            max_width="1280px",
+            max_width="1120px",
             badge_text="Glisse une carte à la souris ou au doigt",
             key=widget_key,
             default=None,
@@ -1881,7 +1882,7 @@ def _render_field_composition(
         f"{faces_css}"
         "html, body { margin:0; padding:0; width:100%; height:100%; background:transparent; overflow:hidden; }"
         f"* {{ box-sizing:border-box; font-family:'{active_family}', sans-serif; }}"
-        ".field-stage { position:relative; width:100%; max-width:1280px; height:100%; margin:0 auto; "
+        ".field-stage { position:relative; width:100%; max-width:1120px; height:100%; margin:0 auto; "
         "border-radius:14px; overflow:hidden; background:transparent; }"
         ".slot-wrapper { position:absolute; transform:translate(-50%,-50%); pointer-events:none; background:transparent; border:none; box-shadow:none; }"
         "</style></head><body>"
@@ -1924,6 +1925,7 @@ def _normalize_history_team_list(
                         "Collectif": col,
                         "Note": note,
                         "Photo": ph,
+                        "IsJoker": bool(item.get("IsJoker", False)) or nom.lower().startswith("joker"),
                         "HasPhoto": bool(_locate_photo_path(ph, nom, photo_index)),
                     })
         except Exception:
@@ -1954,6 +1956,7 @@ def _normalize_history_team_list(
             "Collectif": col,
             "Note": round((att + dfn + col) / 3),
             "Photo": ph,
+            "IsJoker": nom.lower().startswith("joker"),
             "HasPhoto": bool(_locate_photo_path(ph, nom, photo_index)),
         })
     return fallback
@@ -2092,14 +2095,14 @@ def _generate_standard_pitch_match_png(
     cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
     name_x_pct = float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))
     name_y_pct = float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))
-    ui_scale_factor = (float(card_title_px) / 12.0) * 0.72 if card_title_px else 0.72
+    ui_scale_factor = (float(card_title_px) / 12.0) * 0.85 if card_title_px else 0.85
 
     def _paste_player_card(player: dict, slot_cfg_tuple: tuple, team_kind: str):
         slot_id, _, def_x, def_y, def_scale = slot_cfg_tuple
         s_cfg = pos_map.get(slot_id, {})
-        cx_norm = float(s_cfg.get("x", def_x)) / 100.0
-        cy_norm = float(s_cfg.get("y", def_y)) / 100.0
-        sc = float(s_cfg.get("scale", def_scale))
+        cx_norm = max(0.08, min(0.92, float(s_cfg.get("x", def_x)) / 100.0))
+        cy_norm = max(0.10, min(0.90, float(s_cfg.get("y", def_y)) / 100.0))
+        sc = max(0.5, min(1.6, float(s_cfg.get("scale", def_scale))))
 
         card_w = max(48, int(round(W * (base_size_pct / 100.0) * sc)))
         card_h = max(64, int(round(card_w * (4.0 / 3.0))))
@@ -2120,7 +2123,7 @@ def _generate_standard_pitch_match_png(
                 p_img = Image.open(loc).convert("RGBA")
                 target_pw = max(16, int(card_w * (p_size_pct / 100.0)))
                 ratio = target_pw / max(1, p_img.width)
-                target_ph = min(int(card_h * 0.58), max(16, int(p_img.height * ratio)))
+                target_ph = min(int(card_h * 0.62), max(16, int(p_img.height * ratio)))
                 target_pw = max(16, int(p_img.width * (target_ph / max(1, p_img.height))))
                 p_img = p_img.resize((target_pw, target_ph), Image.Resampling.LANCZOS)
                 px = int(card_w * (p_x_pct / 100.0) - target_pw / 2)
@@ -2131,12 +2134,12 @@ def _generate_standard_pitch_match_png(
 
         cdraw = ImageDraw.Draw(card_img, "RGBA")
         display_name = nom_raw.upper()
-        base_pil_sz = max(8, int(round(cfg_name_px * ui_scale_factor * (card_w / 118.0))))
-        name_font = _load_pil_font(selected_font_file, size=base_pil_sz if len(display_name) <= 10 else max(7, base_pil_sz - 2))
+        base_pil_sz = max(9, int(round(cfg_name_px * ui_scale_factor * (card_w / 118.0))))
+        name_font = _load_pil_font(selected_font_file, size=base_pil_sz if len(display_name) <= 10 else max(8, base_pil_sz - 2))
 
         tx = card_w * (name_x_pct / 100.0)
         ty = card_h * (name_y_pct / 100.0)
-        line_step = max(10, int(round(base_pil_sz * 1.15)))
+        line_step = max(11, int(round(base_pil_sz * 1.15)))
 
         if is_joker and " " in display_name and len(display_name) > 10:
             parts = display_name.split(" ", 1)
@@ -3264,8 +3267,8 @@ with tab_calib:
                 if st.session_state.get(drag_seq_key) != new_seq:
                     st.session_state[drag_seq_key] = new_seq
                     moved_slot = str(drag_field_res["id"])
-                    new_x = max(5.0, min(95.0, float(drag_field_res["x"])))
-                    new_y = max(5.0, min(95.0, float(drag_field_res["y"])))
+                    new_x = max(8.0, min(92.0, float(drag_field_res["x"])))
+                    new_y = max(10.0, min(90.0, float(drag_field_res["y"])))
                     pos_dict[moved_slot]["x"] = new_x
                     pos_dict[moved_slot]["y"] = new_y
                     st.session_state[mem_slots_key] = pos_dict
@@ -3459,12 +3462,12 @@ with tab_calib:
                         base_table.loc[mask, "Nom_Pos_Y (%)"] = cfg_nm_y
 
                     _persist_cards_config_full(base_table)
-                    st.success(f"Réglages enregistrés pour « {calib_target_gen} ».")
+                    st.session_state["calib_status_msg"] = f"Réglages enregistrés pour « {calib_target_gen} »."
                     st.rerun()
 
             with act_g2:
                 if st.button(
-                    "🌐 Appliquer taille & pos. du NOM à TOUTES les cartes",
+                    "🌐 Appliquer PHOTO & NOM à TOUTES les cartes",
                     use_container_width=True,
                     key="btn_apply_name_all_gens",
                 ):
@@ -3478,20 +3481,27 @@ with tab_calib:
                     all_gens = list(dict.fromkeys(series_choices + existing_gens))
                     rows_all = []
                     for g_item in all_gens:
-                        g_prev = _get_card_photo_placement(g_item, base_table)
-                        is_cur = g_item.lower() == calib_target_gen.lower()
                         rows_all.append({
                             "Génération": g_item,
-                            "Taille (%)": cfg_ph_size if is_cur else g_prev["size_pct"],
-                            "Pos_X (%)": cfg_ph_x if is_cur else g_prev["x_pct"],
-                            "Pos_Y (%)": cfg_ph_y if is_cur else g_prev["y_pct"],
+                            "Taille (%)": cfg_ph_size,
+                            "Pos_X (%)": cfg_ph_x,
+                            "Pos_Y (%)": cfg_ph_y,
                             "Nom_Taille (px)": cfg_nm_size,
                             "Nom_Pos_X (%)": cfg_nm_x,
                             "Nom_Pos_Y (%)": cfg_nm_y,
                         })
+                        st.session_state[f"cfg_ph_size_{g_item}"] = float(cfg_ph_size)
+                        st.session_state[f"cfg_ph_x_{g_item}"] = float(cfg_ph_x)
+                        st.session_state[f"cfg_ph_y_{g_item}"] = float(cfg_ph_y)
+                        st.session_state[f"cfg_nm_size_{g_item}"] = float(cfg_nm_size)
+                        st.session_state[f"cfg_nm_x_{g_item}"] = float(cfg_nm_x)
+                        st.session_state[f"cfg_nm_y_{g_item}"] = float(cfg_nm_y)
                     _persist_cards_config_full(pd.DataFrame(rows_all))
-                    st.success("Taille et position du nom appliquées à TOUTES les générations de cartes.")
+                    st.session_state["calib_status_msg"] = "Réglages photo & nom appliqués et sauvegardés sur TOUTES les cartes."
                     st.rerun()
+
+            if st.session_state.pop("calib_status_msg", None):
+                st.success(st.session_state.get("calib_status_msg") or "Sauvegarde effectuée.")
 
         with vis_col:
             st.markdown(f"##### Aperçu interactif (`{calib_target_gen}`)")
@@ -3552,7 +3562,13 @@ with tab_calib:
             else:
                 st.error(msg)
 
-        edited_cards_cfg = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_cfg_editor")
+        editor_nonce = int(st.session_state.get("cards_cfg_editor_nonce", 0))
+        edited_cards_cfg = st.data_editor(
+            cards_cfg_df,
+            num_rows="dynamic",
+            width="stretch",
+            key=f"cards_cfg_editor_{editor_nonce}",
+        )
         if st.button("💾 Sauvegarder le tableau complet", key="btn_save_cards_cfg"):
             _persist_cards_config_full(edited_cards_cfg)
             st.success("Configuration des cartes enregistrée.")
