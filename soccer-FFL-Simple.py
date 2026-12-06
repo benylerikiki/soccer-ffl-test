@@ -18,7 +18,6 @@ from db_sync import (
     DEFAULT_PHOTO_Y_PCT,
     delete_field_catalog_item,
     delete_field_position,
-    import_generations_config_excel,
     init_database,
     insert_history_match,
     load_cards_config_df,
@@ -33,7 +32,6 @@ from db_sync import (
     resolve_field_image_src,
     save_cards_config_df,
     save_field_position,
-    save_generations_config_df,
     save_injuries_states_df,
     save_jokers_df,
     save_players_df,
@@ -82,6 +80,45 @@ st.set_page_config(
 )
 
 init_database()
+
+
+def _find_sqlite_db_path() -> str:
+    if os.path.isfile(DB_PATH):
+        return DB_PATH
+    dbs = sorted(glob.glob("*.db"))
+    return dbs[0] if dbs else DB_PATH
+
+
+def _ensure_cards_tables_schema(db_file: str):
+    """Garantit que cartes_config et generation_config possèdent toutes les colonnes attendues."""
+    expected_cols = {
+        "Carte": "TEXT",
+        "Génération": "TEXT",
+        "Taille (%)": "REAL",
+        "Pos_X (%)": "REAL",
+        "Pos_Y (%)": "REAL",
+    }
+    try:
+        with sqlite3.connect(db_file) as conn:
+            cur = conn.cursor()
+            tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            for tbl in ("cartes_config", "generation_config"):
+                if tbl not in tables:
+                    continue
+                existing = [r[1] for r in cur.execute(f"PRAGMA table_info({tbl})").fetchall()]
+                for col_name, col_type in expected_cols.items():
+                    if col_name not in existing:
+                        cur.execute(f'ALTER TABLE {tbl} ADD COLUMN "{col_name}" {col_type}')
+                if "Carte" in existing and "Génération" not in existing:
+                    cur.execute(f'UPDATE {tbl} SET "Génération" = "Carte" WHERE "Génération" IS NULL')
+                if "Génération" in existing and "Carte" not in existing:
+                    cur.execute(f'UPDATE {tbl} SET "Carte" = "Génération" WHERE "Carte" IS NULL')
+            conn.commit()
+    except Exception:
+        pass
+
+
+_ensure_cards_tables_schema(_find_sqlite_db_path())
 
 
 def _find_intro_image_path() -> str:
@@ -204,13 +241,6 @@ def _invalidate_data_caches():
 # ==============================================================================
 # IMPORTS / RÉPARATIONS EXCEL & SCHÉMA SQLITE
 # ==============================================================================
-def _find_sqlite_db_path() -> str:
-    if os.path.isfile(DB_PATH):
-        return DB_PATH
-    dbs = sorted(glob.glob("*.db"))
-    return dbs[0] if dbs else DB_PATH
-
-
 def _import_players_from_local_excel() -> tuple[bool, str]:
     xlsx_files = sorted(glob.glob("*.xlsx"))
     alias_map = {
@@ -402,28 +432,10 @@ def _import_jokers_from_local_excel() -> tuple[bool, str]:
 
 
 def _repair_and_import_cards_config() -> tuple[bool, str]:
-    """Répare la colonne `Génération` dans `generation_config` puis importe `database_cartes_config.xlsx`."""
+    """Répare le schéma SQLite (cartes_config & generation_config) puis importe database_cartes_config.xlsx."""
     db_file = _find_sqlite_db_path()
-    try:
-        with sqlite3.connect(db_file) as conn:
-            cur = conn.cursor()
-            tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-            if "generation_config" in tables:
-                cols = [r[1] for r in cur.execute("PRAGMA table_info(generation_config)").fetchall()]
-                if "Génération" not in cols:
-                    cur.execute('ALTER TABLE generation_config ADD COLUMN "Génération" TEXT')
-                    if "Carte" in cols:
-                        cur.execute('UPDATE generation_config SET "Génération" = "Carte"')
-                    conn.commit()
-    except Exception:
-        pass
+    _ensure_cards_tables_schema(db_file)
 
-    res = import_generations_config_excel(force_overwrite=True)
-    if not res.get("error"):
-        _invalidate_data_caches()
-        return True, f"Configuration importée ({res.get('imported', 0)} ligne(s))."
-
-    # Fallback direct depuis le fichier Excel local si db_sync rencontre encore une contrainte
     cfg_candidates = ["database_cartes_config.xlsx"] + [
         f for f in sorted(glob.glob("*.xlsx")) if "carte" in f.lower() or "config" in f.lower()
     ]
@@ -468,10 +480,9 @@ def _repair_and_import_cards_config() -> tuple[bool, str]:
                 "Pos_X (%)": pd.to_numeric(raw["Pos_X (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_X_PCT)),
                 "Pos_Y (%)": pd.to_numeric(raw["Pos_Y (%)"], errors="coerce").fillna(float(DEFAULT_PHOTO_Y_PCT)),
             })
-            save_cards_config_df(cards_df)
 
             with sqlite3.connect(db_file) as conn:
-                conn.execute("DROP TABLE IF EXISTS generation_config")
+                cards_df.to_sql("cartes_config", conn, if_exists="replace", index=False)
                 cards_df[["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]].to_sql(
                     "generation_config", conn, if_exists="replace", index=False
                 )
@@ -481,7 +492,7 @@ def _repair_and_import_cards_config() -> tuple[bool, str]:
         except Exception as exc:
             return False, f"Erreur lors de l'import de `{fpath}` : {exc}"
 
-    return False, str(res.get("error") or "Fichier `database_cartes_config.xlsx` introuvable.")
+    return False, "Fichier `database_cartes_config.xlsx` introuvable à la racine du dépôt."
 
 
 def _dir_signature(folders: list[str]) -> tuple:
@@ -2180,6 +2191,7 @@ with tab_calib:
 
         edited_cards_cfg = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_cfg_editor")
         if st.button("💾 Sauvegarder config cartes", key="btn_save_cards_cfg"):
+            _ensure_cards_tables_schema(_find_sqlite_db_path())
             save_cards_config_df(edited_cards_cfg)
             _invalidate_data_caches()
             st.success("Configuration des cartes enregistrée.")
