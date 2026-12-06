@@ -999,33 +999,46 @@ def _scan_card_images(_sig: tuple = ()) -> dict[str, str]:
     return found
 
 
-def _resolve_card_bg_src(series_label: str, card_images_map: dict[str, str], is_joker: bool = False) -> str:
+def _resolve_role_card_bg_src(series_label: str, card_images_map: dict[str, str], role: str = "t1") -> str:
+    """Résout le visuel de carte selon le rôle ('t1', 't2', 'joker') et la série choisie.
+    Par défaut (série 'card'), utilise card_blue.png, card_red.png et card_yellow.png.
+    """
     s = str(series_label or "card").strip().lower()
+    r = str(role or "t1").strip().lower()
 
-    if is_joker and s == "card":
-        for jk_cand in ("card_yellow", "card_yellow.png"):
-            if jk_cand in card_images_map:
-                return card_images_map[jk_cand]
+    if s == "card":
+        if r == "joker":
+            candidates = ["card_yellow", "card_yellow.png", "card", "card.png"]
+        elif r == "t2":
+            candidates = ["card_red", "card_red.png", "card", "card.png"]
+        else:
+            candidates = ["card_blue", "card_blue.png", "card", "card.png"]
+    else:
+        if r == "joker":
+            candidates = [
+                f"{s}_yellow", f"{s}_yellow.png", f"{s}_joker", f"{s}_joker.png",
+                "card_yellow", "card_yellow.png",
+                s, f"{s}.png", f"{s}-base-rare-gold", f"{s}-base-rare-gold.png",
+            ]
+        elif r == "t2":
+            candidates = [
+                f"{s}_red", f"{s}_red.png", f"{s}-team2", f"{s}-team2.png",
+                s, f"{s}.png", f"{s}-base-rare-gold", f"{s}-base-rare-gold.png",
+                "card_red", "card_red.png",
+            ]
+        else:
+            candidates = [
+                f"{s}_blue", f"{s}_blue.png", f"{s}-team1", f"{s}-team1.png",
+                s, f"{s}.png", f"{s}-base-rare-gold", f"{s}-base-rare-gold.png",
+                "card_blue", "card_blue.png",
+            ]
 
-    candidates = [
-        s,
-        f"{s}.png",
-        f"{s}-base-rare-gold",
-        f"{s}-base-rare-gold.png",
-        "fc-26-base-rare-gold",
-        "fc-26-base-rare-gold.png",
-        "card",
-        "card.png",
-        "card_blue.png",
-        "card_yellow.png",
-        "card_red.png",
-    ]
     for c in candidates:
         if c in card_images_map:
             return card_images_map[c]
 
     for key, src in card_images_map.items():
-        if s and s in key:
+        if s and s != "card" and s in key:
             return src
 
     return next(iter(card_images_map.values()), "")
@@ -1282,10 +1295,12 @@ def _build_raw_card_html(
     font_px: int = 12,
     extra_style: str = "",
     interactive_drag: bool = False,
+    card_role: str | None = None,
 ) -> str:
     nom_raw = str(player_data.get("Nom", "")).strip()
     is_joker = bool(player_data.get("IsJoker", False)) or nom_raw.lower().startswith("joker")
-    card_bg_src = _resolve_card_bg_src(series_label, card_images_map, is_joker=is_joker)
+    role_eff = "joker" if is_joker else (card_role or "t1")
+    card_bg_src = _resolve_role_card_bg_src(series_label, card_images_map, role=role_eff)
     photo_src = player_data.get("_PhotoDataUrl") or _get_photo_data_url(
         player_data.get("Photo", ""),
         nom_raw,
@@ -1351,33 +1366,77 @@ def _build_raw_card_html(
     )
 
 
-def _render_players_card_preview(
-    players_list: list[dict],
+def _render_series_three_cards_preview(
     series_label: str,
     card_images_map: dict[str, str],
     photo_cfg: dict,
-    photo_index: dict[str, str],
     font_px: int = 12,
-    cols_per_row: int = 7,
 ):
-    if not players_list:
-        st.info("Coche les joueurs/jokers dans la liste ci-dessus puis clique sur « ✅ Valider la sélection » pour charger leurs cartes.")
-        return
+    """Affiche uniquement les 3 cartes modèles (Équipe 1, Équipe 2, Joker) sans joueurs."""
+    roles = [
+        ("t1", "🔵 Équipe 1"),
+        ("t2", "🔴 Équipe 2"),
+        ("joker", "🟡 Joker"),
+    ]
+    _, c1, c2, c3, _ = st.columns([1.2, 1, 1, 1, 1.2])
+    for col, (role_key, role_lbl) in zip([c1, c2, c3], roles):
+        bg_src = _resolve_role_card_bg_src(series_label, card_images_map, role=role_key)
+        cfg_name_px = float(photo_cfg.get("name_size_px", DEFAULT_NAME_SIZE_PX))
+        scale_factor = (float(font_px) / 12.0) * 0.72 if font_px else 0.72
+        name_px = max(8, int(round(cfg_name_px * scale_factor)))
+        name_x = float(photo_cfg.get("name_x_pct", DEFAULT_NAME_X_PCT))
+        name_y = float(photo_cfg.get("name_y_pct", DEFAULT_NAME_Y_PCT))
 
-    num_cols = max(cols_per_row, min(cols_per_row, len(players_list)))
-    cols = st.columns(num_cols)
-    for idx, p in enumerate(players_list):
-        card_html = _build_raw_card_html(
-            player_data=p,
-            series_label=series_label,
-            card_images_map=card_images_map,
-            photo_cfg=photo_cfg,
-            photo_index=photo_index,
-            font_px=font_px,
-            extra_style="max-width:165px;margin:0 auto;",
+        bg_html = (
+            f"<img src='{bg_src}' alt='{role_lbl}' "
+            "style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:1;pointer-events:none;' />"
+            if bg_src
+            else ""
         )
-        with cols[idx % len(cols)]:
+        lbl_html = (
+            f"<div class='ffl-raw-card-name' style='position:absolute;left:{name_x}%;top:{name_y}%;transform:translate(-50%,-50%);"
+            f"width:92%;text-align:center;z-index:3;font-weight:800;font-size:{name_px}px;line-height:1.1;"
+            f"color:#ffffff;text-shadow:0 2px 4px rgba(0,0,0,0.95);pointer-events:none;'>"
+            f"{role_lbl.split(' ', 1)[1].upper()}</div>"
+        )
+        card_html = (
+            "<div class='ffl-raw-card' style='position:relative;width:100%;max-width:165px;margin:0 auto;aspect-ratio:3/4;"
+            "background:transparent;border:none;box-shadow:none;padding:0;color:#ffffff;'>"
+            f"{bg_html}{lbl_html}</div>"
+        )
+        with col:
             st.markdown(card_html, unsafe_allow_html=True)
+
+
+def _render_empty_field_preview(
+    field_key: str,
+    cat_map: dict,
+    height_px: int = 560,
+):
+    """Affiche uniquement le visuel du terrain sélectionné, sans aucune carte."""
+    info = cat_map.get(field_key, {})
+    title = info.get("display_name") or os.path.splitext(field_key)[0]
+    img_src = resolve_field_image_src(field_key, info.get("image_b64", ""), FIELDS_DIR)
+    if img_src:
+        img_tag = (
+            f"<img src='{img_src}' alt='{title}' "
+            "style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;' />"
+        )
+    else:
+        img_tag = (
+            "<div style='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;"
+            f"color:rgba(255,255,255,0.55);font-size:14px;'>Aucun visuel pour « {title} »</div>"
+        )
+    full_html = (
+        "<!DOCTYPE html><html><head><style>"
+        "html, body { margin:0; padding:0; width:100%; height:100%; background:transparent; overflow:hidden; }"
+        ".field-stage { position:relative; width:100%; max-width:1280px; height:100%; margin:0 auto; "
+        "border-radius:14px; overflow:hidden; background:transparent; }"
+        "</style></head><body>"
+        f"<div class='field-stage'>{img_tag}</div>"
+        "</body></html>"
+    )
+    components.html(full_html, height=height_px, scrolling=False)
 
 
 def _render_card_selector_after_selection(
@@ -1449,6 +1508,7 @@ def _render_field_composition(
     overlay_parts = []
     for slot_id, slot_lbl, def_x, def_y, def_scale in DEFAULT_SLOTS:
         p_data = assignments[slot_id]
+        slot_role = "t1" if slot_id.startswith("T1_") else "t2"
         p_cfg = pos_dict.get(slot_id, {})
         x = float(p_cfg.get("x", def_x))
         y = float(p_cfg.get("y", def_y))
@@ -1466,6 +1526,7 @@ def _render_field_composition(
             photo_index=photo_index,
             font_px=card_title_px,
             extra_style="width:100%;height:100%;",
+            card_role=slot_role,
         )
 
         drag_attrs = (
@@ -1620,21 +1681,29 @@ def _load_pil_font(font_filename: str, size: int) -> ImageFont.FreeTypeFont | Im
 
 def _find_card_template_path(kind: str, series_label: str = "card") -> str:
     s = str(series_label or "card").strip().lower()
-    if kind == "joker":
-        names = [
-            "card_yellow.png", "card_joker.png", "joker.png", "card_gold.png",
-            "card_white.png", "fut-icon.png", "icon.png", "card_special.png",
-        ]
-    elif kind == "t2":
-        names = [
-            f"{s}_red.png", "card_red.png", "card_orange.png", "card_team2.png",
-            f"{s}-team2.png", f"{s}.png", "card.png",
-        ]
+    if s == "card":
+        if kind == "joker":
+            names = ["card_yellow.png", "card.png"]
+        elif kind == "t2":
+            names = ["card_red.png", "card.png"]
+        else:
+            names = ["card_blue.png", "card.png"]
     else:
-        names = [
-            f"{s}_blue.png", "card_blue.png", "card_purple.png", "card_team1.png",
-            f"{s}-team1.png", f"{s}.png", "card.png",
-        ]
+        if kind == "joker":
+            names = [
+                f"{s}_yellow.png", f"{s}_joker.png", "card_yellow.png",
+                f"{s}.png", "card.png",
+            ]
+        elif kind == "t2":
+            names = [
+                f"{s}_red.png", f"{s}-team2.png", f"{s}.png",
+                "card_red.png", "card.png",
+            ]
+        else:
+            names = [
+                f"{s}_blue.png", f"{s}-team1.png", f"{s}.png",
+                "card_blue.png", "card.png",
+            ]
 
     for folder in CARD_DIRS:
         if not os.path.isdir(folder):
@@ -2335,7 +2404,7 @@ with tab_match:
             validated_pool = st.session_state.get("match_validated_pool", [])
             validated_names = [p["Nom"] for p in validated_pool]
             if set(checked_now) != set(validated_names):
-                st.caption("⚠️ Sélection modifiée : clique sur **Valider la sélection** pour charger les cartes.")
+                st.caption("⚠️ Sélection modifiée : clique sur **Valider la sélection**.")
             elif validated_names:
                 st.caption(f"✔️ {len(validated_names)} convoqué(s) validé(s) : {', '.join(validated_names)}")
 
@@ -2401,6 +2470,14 @@ with tab_match:
     )
     match_photo_cfg = _get_card_photo_placement(cur_series_match, cards_cfg_df)
 
+    st.markdown("#### 👀 Aperçu des 3 cartes retenues (Équipe 1, Équipe 2 & Joker)")
+    _render_series_three_cards_preview(
+        series_label=cur_series_match,
+        card_images_map=card_images_map,
+        photo_cfg=match_photo_cfg,
+        font_px=int(st.session_state["ui_card_font_px"]),
+    )
+
     opt_c1, opt_c2 = st.columns([1.5, 1.5])
     with opt_c1:
         _render_local_font_selectbox(widget_key="match_w_font", label="🔤 Police (/fonts) :")
@@ -2412,17 +2489,6 @@ with tab_match:
             format_func=lambda k: catalog_map.get(k, {}).get("display_name") or os.path.splitext(k)[0] if k else "Aucun terrain",
             key="match_field_choice",
         )
-
-    st.markdown("#### 👀 Aperçu des cartes validées avant génération du match")
-    _render_players_card_preview(
-        players_list=pool,
-        series_label=cur_series_match,
-        card_images_map=card_images_map,
-        photo_cfg=match_photo_cfg,
-        photo_index=photos_file_index,
-        font_px=int(st.session_state["ui_card_font_px"]),
-        cols_per_row=7,
-    )
 
     gen_c1, gen_c2 = st.columns([2, 1.3])
     with gen_c1:
@@ -2464,31 +2530,38 @@ with tab_match:
         st.markdown(f"### 🔴 Équipe 2 — ATT {s2[0]} | DEF {s2[1]} | GK {s2[2]} | COL {s2[3]}")
         st.write(", ".join([f"{p['Nom']}{' 📷' if p.get('HasPhoto') else ''}" for p in t2]) or "Aucun joueur")
 
-    if chosen_match_field and (t1 or t2):
-        fp_match = fp_df[fp_df["field_name"] == chosen_match_field]
-        m_size = float(fp_match["card_size_pct"].iloc[0]) if not fp_match.empty else DEFAULT_PITCH_CARD_SIZE_PCT
-        m_pos = {}
-        if not fp_match.empty:
-            try:
-                m_pos = json.loads(fp_match["pos_json"].iloc[0] or "{}")
-            except Exception:
-                m_pos = {}
-        _render_field_composition(
-            field_key=chosen_match_field,
-            cat_map=catalog_map,
-            team1=t1,
-            team2=t2,
-            card_size_pct=m_size,
-            pos_dict=m_pos,
-            fonts_catalog=fonts_catalog,
-            selected_font_file=st.session_state["ui_font_file"],
-            card_images_map=card_images_map,
-            photo_cfg=match_photo_cfg,
-            photo_index=photos_file_index,
-            card_title_px=int(st.session_state["ui_card_font_px"]),
-            height_px=640,
-            series_label=cur_series_match,
-        )
+    if chosen_match_field:
+        if t1 or t2:
+            fp_match = fp_df[fp_df["field_name"] == chosen_match_field]
+            m_size = float(fp_match["card_size_pct"].iloc[0]) if not fp_match.empty else DEFAULT_PITCH_CARD_SIZE_PCT
+            m_pos = {}
+            if not fp_match.empty:
+                try:
+                    m_pos = json.loads(fp_match["pos_json"].iloc[0] or "{}")
+                except Exception:
+                    m_pos = {}
+            _render_field_composition(
+                field_key=chosen_match_field,
+                cat_map=catalog_map,
+                team1=t1,
+                team2=t2,
+                card_size_pct=m_size,
+                pos_dict=m_pos,
+                fonts_catalog=fonts_catalog,
+                selected_font_file=st.session_state["ui_font_file"],
+                card_images_map=card_images_map,
+                photo_cfg=match_photo_cfg,
+                photo_index=photos_file_index,
+                card_title_px=int(st.session_state["ui_card_font_px"]),
+                height_px=640,
+                series_label=cur_series_match,
+            )
+        else:
+            _render_empty_field_preview(
+                field_key=chosen_match_field,
+                cat_map=catalog_map,
+                height_px=560,
+            )
 
     if (t1 or t2) and st.button("💾 Enregistrer ce match dans l'historique", key="btn_save_history"):
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -2697,7 +2770,6 @@ with tab_calib:
                 except Exception:
                     saved_map = {}
 
-            # État mémoire des 10 postes pour synchroniser glisser-déposer et réglettes
             mem_slots_key = f"calib_mem_slots_{selected_key}"
             if mem_slots_key not in st.session_state:
                 init_dict = {}
@@ -3182,6 +3254,14 @@ with tab_history:
         )
         hist_photo_cfg = _get_card_photo_placement(h_series, cards_cfg_df)
 
+        st.markdown("#### 👀 Aperçu des 3 cartes retenues (Équipe 1, Équipe 2 & Joker)")
+        _render_series_three_cards_preview(
+            series_label=h_series,
+            card_images_map=card_images_map,
+            photo_cfg=hist_photo_cfg,
+            font_px=int(st.session_state["ui_card_font_px"]),
+        )
+
         hc_f, hc_p = st.columns([1.5, 1.5])
         with hc_f:
             regen_field = st.selectbox(
@@ -3192,17 +3272,6 @@ with tab_history:
             )
         with hc_p:
             _render_local_font_selectbox(widget_key="hist_w_font", label="🔤 Police (/fonts) :")
-
-        st.markdown("#### 👀 Aperçu des cartes avant régénération du match")
-        _render_players_card_preview(
-            players_list=cand_all_players,
-            series_label=h_series,
-            card_images_map=card_images_map,
-            photo_cfg=hist_photo_cfg,
-            photo_index=photos_file_index,
-            font_px=int(st.session_state["ui_card_font_px"]),
-            cols_per_row=7,
-        )
 
         def _cb_regen_history_here(m_idx: int, f_key: str, u_series: str):
             st.session_state["hist_active_preview_idx"] = m_idx
@@ -3289,3 +3358,9 @@ with tab_history:
                     height_px=640,
                     series_label=active_h_series,
                 )
+        elif regen_field:
+            _render_empty_field_preview(
+                field_key=regen_field,
+                cat_map=catalog_map,
+                height_px=560,
+            )
