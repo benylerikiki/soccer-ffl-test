@@ -1770,6 +1770,60 @@ with tab_match:
 
     pool = st.session_state.get("match_validated_pool", [])
 
+    if len(pool) % 2 == 1:
+        present_names = {p["Nom"] for p in pool}
+        available_jokers = []
+        if not jokers_df.empty and "Nom Joker" in jokers_df.columns:
+            for _, jr in jokers_df.iterrows():
+                jn = str(jr.get("Nom Joker", "")).strip()
+                if not jn or jn.lower() in ("nan", "none") or jn in present_names:
+                    continue
+                linked = str(jr.get("Joueur Rattaché", "") or "").strip()
+                # Priorise les jokers dont le joueur rattaché est absent
+                priority = 0 if (linked and linked.lower() != "aucun" and linked not in present_names) else 1
+                lbl = f"{jn} (rattaché à {linked})" if linked and linked.lower() != "aucun" else jn
+                available_jokers.append((priority, jn, lbl))
+
+        available_jokers.sort(key=lambda x: (x[0], x[2]))
+
+        st.warning(f"⚠️ Effectif impair détecté (**{len(pool)} joueurs**) : il manque **1 joueur** pour faire { (len(pool)+1)//2 } vs { (len(pool)+1)//2 }.")
+        jk_box1, jk_box2 = st.columns([2.2, 1.3])
+        if available_jokers:
+            with jk_box1:
+                chosen_joker_to_add = st.selectbox(
+                    "🃏 Proposer / Ajouter un Joker :",
+                    options=[x[1] for x in available_jokers],
+                    format_func=lambda jn: next(x[2] for x in available_jokers if x[1] == jn),
+                    key="auto_suggest_joker_select",
+                )
+            with jk_box2:
+                st.write("")
+                if st.button("➕ Ajouter ce Joker", type="primary", use_container_width=True, key="btn_add_suggested_joker"):
+                    st.session_state[f"jchk_{chosen_joker_to_add}"] = True
+                    updated_names = [p["Nom"] for p in pool] + [chosen_joker_to_add]
+                    st.session_state["match_validated_pool"] = _build_pool_from_names(
+                        updated_names, players_df, jokers_df, states_df, photos_file_index
+                    )
+                    st.rerun()
+        else:
+            with jk_box1:
+                custom_joker_name = st.text_input(
+                    "🃏 Nom d'un Joker ponctuel (aucun joker en BDD) :",
+                    value="Joker Invité",
+                    key="custom_punctual_joker_name",
+                )
+            with jk_box2:
+                st.write("")
+                if st.button("➕ Ajouter ce Joker ponctuel", type="primary", use_container_width=True, key="btn_add_punctual_joker"):
+                    jn_clean = custom_joker_name.strip() or "Joker Invité"
+                    if not jn_clean.lower().startswith("joker"):
+                        jn_clean = f"Joker {jn_clean}"
+                    updated_names = [p["Nom"] for p in pool] + [jn_clean]
+                    st.session_state["match_validated_pool"] = _build_pool_from_names(
+                        updated_names, players_df, jokers_df, states_df, photos_file_index
+                    )
+                    st.rerun()
+
     st.divider()
     cur_series_match = _render_card_selector_after_selection(
         prefix="match",
