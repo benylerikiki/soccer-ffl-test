@@ -4,3 +4,5 @@ openpyxl
 matplotlib
 Pillow
 PyGithub
+scipy
+numpy
