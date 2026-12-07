@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
 import streamlit.components.v1 as components
 
+from video_convoc import generer_video_convocation_bytes
 from db_sync import (
     DEFAULT_PHOTO_SIZE_PCT,
     DEFAULT_PHOTO_X_PCT,
