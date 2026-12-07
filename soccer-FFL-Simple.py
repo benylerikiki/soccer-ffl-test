@@ -2218,7 +2218,14 @@ def _show_convocation_popup(
     pos_dict: dict | None = None,
     card_title_px: int = 12,
 ):
-    compo_sig = f"{[p['Nom'] for p in team1]}_{[p['Nom'] for p in team2]}_{series_label}_{roll_seed}"
+    safe_t1 = [p for p in (team1 or []) if isinstance(p, dict)]
+    safe_t2 = [p for p in (team2 or []) if isinstance(p, dict)]
+    safe_photo_index = photo_index if isinstance(photo_index, dict) else {}
+    safe_photo_cfg = photo_cfg if isinstance(photo_cfg, dict) else {}
+    safe_series_map = series_files_map if isinstance(series_files_map, dict) else {}
+    safe_font = str(selected_font_file or "").strip()
+
+    compo_sig = f"{[p.get('Nom', '') for p in safe_t1]}_{[p.get('Nom', '') for p in safe_t2]}_{series_label}_{roll_seed}"
     if st.session_state.get("convoc_video_sig") != compo_sig:
         st.session_state.pop("convoc_video_bytes", None)
         st.session_state["convoc_video_sig"] = compo_sig
@@ -2231,12 +2238,12 @@ def _show_convocation_popup(
 
     with tab_img:
         png_bytes = _generate_standard_pitch_match_png(
-            team1=team1,
-            team2=team2,
-            photo_index=photo_index,
-            photo_cfg=photo_cfg,
-            selected_font_file=selected_font_file,
-            series_files_map=series_files_map,
+            team1=safe_t1,
+            team2=safe_t2,
+            photo_index=safe_photo_index,
+            photo_cfg=safe_photo_cfg,
+            selected_font_file=safe_font,
+            series_files_map=safe_series_map,
             series_label=series_label,
             roll_seed=roll_seed,
             field_key=field_key,
@@ -2262,20 +2269,26 @@ def _show_convocation_popup(
             "après chargement en mémoire pour ne pas encombrer le dépôt."
         )
 
-        role_paths = _get_three_distinct_card_paths_for_series(
-            series_label=series_label,
-            series_files_map=series_files_map,
-            roll_seed=roll_seed,
-        )
+        try:
+            role_paths = _get_three_distinct_card_paths_for_series(
+                series_label=series_label,
+                series_files_map=safe_series_map,
+                roll_seed=roll_seed,
+            ) or {}
+        except Exception:
+            role_paths = {}
 
         def _build_video_team_payload(team_list: list[dict], default_role: str) -> list[dict]:
             payload = []
             for p in team_list:
-                nom_p = str(p.get("Nom", "")).strip()
+                nom_p = str(p.get("Nom") or "").strip()
                 is_jk = bool(p.get("IsJoker", False)) or nom_p.lower().startswith("joker")
-                loc_ph = _locate_photo_path(p.get("Photo", ""), nom_p, photo_index)
+                try:
+                    loc_ph = _locate_photo_path(p.get("Photo", ""), nom_p, safe_photo_index)
+                except Exception:
+                    loc_ph = ""
                 img_path = loc_ph if (loc_ph and os.path.isfile(loc_ph)) else ""
-                bg_path = role_paths.get("joker" if is_jk else default_role, "")
+                bg_path = str(role_paths.get("joker" if is_jk else default_role) or "").strip()
                 payload.append({
                     "nom": nom_p,
                     "image": img_path,
@@ -2305,24 +2318,24 @@ def _show_convocation_popup(
 
         if launch_vid:
             with st.spinner("Génération de la vidéo en cours (rendu + audio)..."):
-                v_team1 = _build_video_team_payload(team1, "t1")
-                v_team2 = _build_video_team_payload(team2, "t2")
-                font_p = os.path.join(FONTS_DIR, selected_font_file) if selected_font_file else ""
+                v_team1 = _build_video_team_payload(safe_t1, "t1")
+                v_team2 = _build_video_team_payload(safe_t2, "t2")
+                font_p = os.path.join(FONTS_DIR, safe_font) if (safe_font and "FONTS_DIR" in globals()) else ""
                 audio_p = "Signatune.mp3" if os.path.isfile("Signatune.mp3") else ""
 
                 mp4_bytes, err_msg = generer_video_convocation_bytes(
                     team1_cards=v_team1,
                     team2_cards=v_team2,
-                    photo_cfg=photo_cfg,
+                    photo_cfg=safe_photo_cfg,
                     audio_path=audio_p,
                     font_path=font_p,
-                    duree_sec=float(vid_dur),
+                    duree_sec=float(vid_dur or 15),
                 )
 
             if mp4_bytes:
                 st.session_state["convoc_video_bytes"] = mp4_bytes
             else:
-                st.error(err_msg)
+                st.error(err_msg or "Impossible de générer la vidéo.")
 
         if st.session_state.get("convoc_video_bytes"):
             st.video(st.session_state["convoc_video_bytes"])
@@ -2337,8 +2350,8 @@ def _show_convocation_popup(
             )
 
     with tab_txt:
-        t1_list = [p["Nom"] for p in team1]
-        t2_list = [p["Nom"] for p in team2]
+        t1_list = [str(p.get("Nom") or "").strip() for p in safe_t1 if str(p.get("Nom") or "").strip()]
+        t2_list = [str(p.get("Nom") or "").strip() for p in safe_t2 if str(p.get("Nom") or "").strip()]
 
         c1, c2 = st.columns(2)
         with c1:
