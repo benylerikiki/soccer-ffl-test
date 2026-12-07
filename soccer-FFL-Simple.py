@@ -2218,57 +2218,149 @@ def _show_convocation_popup(
     pos_dict: dict | None = None,
     card_title_px: int = 12,
 ):
-    png_bytes = _generate_standard_pitch_match_png(
-        team1=team1,
-        team2=team2,
-        photo_index=photo_index,
-        photo_cfg=photo_cfg,
-        selected_font_file=selected_font_file,
-        series_files_map=series_files_map,
-        series_label=series_label,
-        roll_seed=roll_seed,
-        field_key=field_key,
-        cat_map=cat_map,
-        card_size_pct=card_size_pct,
-        pos_dict=pos_dict,
-        card_title_px=card_title_px,
-    )
+    compo_sig = f"{[p['Nom'] for p in team1]}_{[p['Nom'] for p in team2]}_{series_label}_{roll_seed}"
+    if st.session_state.get("convoc_video_sig") != compo_sig:
+        st.session_state.pop("convoc_video_bytes", None)
+        st.session_state["convoc_video_sig"] = compo_sig
 
-    st.image(png_bytes, use_container_width=True)
+    tab_img, tab_vid, tab_txt = st.tabs([
+        "🖼️ Affiche PNG",
+        "🎬 Vidéo MP4",
+        "📋 Liste & WhatsApp",
+    ])
 
-    st.download_button(
-        label="📥 Télécharger l'affiche PNG",
-        data=png_bytes,
-        file_name=f"kompo_ffl_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.png",
-        mime="image/png",
-        type="primary",
-        use_container_width=True,
-        key="btn_dl_popup_png",
-    )
+    with tab_img:
+        png_bytes = _generate_standard_pitch_match_png(
+            team1=team1,
+            team2=team2,
+            photo_index=photo_index,
+            photo_cfg=photo_cfg,
+            selected_font_file=selected_font_file,
+            series_files_map=series_files_map,
+            series_label=series_label,
+            roll_seed=roll_seed,
+            field_key=field_key,
+            cat_map=cat_map,
+            card_size_pct=card_size_pct,
+            pos_dict=pos_dict,
+            card_title_px=card_title_px,
+        )
+        st.image(png_bytes, use_container_width=True)
+        st.download_button(
+            label="📥 Télécharger l'affiche PNG",
+            data=png_bytes,
+            file_name=f"kompo_ffl_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.png",
+            mime="image/png",
+            type="primary",
+            use_container_width=True,
+            key="btn_dl_popup_png",
+        )
 
-    st.divider()
-    st.markdown("#### 📋 Liste des 2 équipes")
+    with tab_vid:
+        st.caption(
+            "La vidéo est générée dans un dossier temporaire puis immédiatement supprimée du serveur "
+            "après chargement en mémoire pour ne pas encombrer le dépôt."
+        )
 
-    t1_list = [p["Nom"] for p in team1]
-    t2_list = [p["Nom"] for p in team2]
+        role_paths = _get_three_distinct_card_paths_for_series(
+            series_label=series_label,
+            series_files_map=series_files_map,
+            roll_seed=roll_seed,
+        )
 
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown("**🔵 ÉQUIPE 1**")
-        st.markdown("\n".join([f"- {n}" for n in t1_list]) or "_Aucun joueur_")
-    with c2:
-        st.markdown("**🔴 ÉQUIPE 2**")
-        st.markdown("\n".join([f"- {n}" for n in t2_list]) or "_Aucun joueur_")
+        def _build_video_team_payload(team_list: list[dict], default_role: str) -> list[dict]:
+            payload = []
+            for p in team_list:
+                nom_p = str(p.get("Nom", "")).strip()
+                is_jk = bool(p.get("IsJoker", False)) or nom_p.lower().startswith("joker")
+                loc_ph = _locate_photo_path(p.get("Photo", ""), nom_p, photo_index)
+                img_path = loc_ph if (loc_ph and os.path.isfile(loc_ph)) else ""
+                bg_path = role_paths.get("joker" if is_jk else default_role, "")
+                payload.append({
+                    "nom": nom_p,
+                    "image": img_path,
+                    "card_bg_path": bg_path if (bg_path and os.path.isfile(bg_path)) else "",
+                    "is_joker": is_jk,
+                })
+            return payload
 
-    whatsapp_txt = (
-        "⚽ *COMPO SOCCER FFL*\n\n"
-        "🔵 *ÉQUIPE 1 :*\n"
-        + "\n".join([f"- {n}" for n in t1_list])
-        + "\n\n🔴 *ÉQUIPE 2 :*\n"
-        + "\n".join([f"- {n}" for n in t2_list])
-    )
-    st.text_area("Texte prêt à copier pour WhatsApp :", value=whatsapp_txt, height=175, key="popup_wa_copy_txt")
+        vc1, vc2 = st.columns([2, 1.3])
+        with vc1:
+            vid_dur = st.slider(
+                "Durée de la vidéo (secondes) :",
+                min_value=6,
+                max_value=41,
+                value=15,
+                step=1,
+                key="popup_vid_dur",
+            )
+        with vc2:
+            st.write("")
+            launch_vid = st.button(
+                "🎬 Générer la vidéo",
+                type="primary",
+                use_container_width=True,
+                key="btn_gen_convoc_video",
+            )
 
+        if launch_vid:
+            with st.spinner("Génération de la vidéo en cours (rendu + audio)..."):
+                v_team1 = _build_video_team_payload(team1, "t1")
+                v_team2 = _build_video_team_payload(team2, "t2")
+                font_p = os.path.join(FONTS_DIR, selected_font_file) if selected_font_file else ""
+                audio_p = "Signatune.mp3" if os.path.isfile("Signatune.mp3") else ""
+
+                mp4_bytes, err_msg = generer_video_convocation_bytes(
+                    team1_cards=v_team1,
+                    team2_cards=v_team2,
+                    photo_cfg=photo_cfg,
+                    audio_path=audio_p,
+                    font_path=font_p,
+                    duree_sec=float(vid_dur),
+                )
+
+            if mp4_bytes:
+                st.session_state["convoc_video_bytes"] = mp4_bytes
+            else:
+                st.error(err_msg)
+
+        if st.session_state.get("convoc_video_bytes"):
+            st.video(st.session_state["convoc_video_bytes"])
+            st.download_button(
+                label="📥 Télécharger la vidéo MP4",
+                data=st.session_state["convoc_video_bytes"],
+                file_name=f"convocation_ffl_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.mp4",
+                mime="video/mp4",
+                type="primary",
+                use_container_width=True,
+                key="btn_dl_convoc_mp4",
+            )
+
+    with tab_txt:
+        t1_list = [p["Nom"] for p in team1]
+        t2_list = [p["Nom"] for p in team2]
+
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**🔵 ÉQUIPE 1**")
+            st.markdown("\n".join([f"- {n}" for n in t1_list]) or "_Aucun joueur_")
+        with c2:
+            st.markdown("**🔴 ÉQUIPE 2**")
+            st.markdown("\n".join([f"- {n}" for n in t2_list]) or "_Aucun joueur_")
+
+        whatsapp_txt = (
+            "⚽ *COMPO SOCCER FFL*\n\n"
+            "🔵 *ÉQUIPE 1 :*\n"
+            + "\n".join([f"- {n}" for n in t1_list])
+            + "\n\n🔴 *ÉQUIPE 2 :*\n"
+            + "\n".join([f"- {n}" for n in t2_list])
+        )
+        st.text_area(
+            "Texte prêt à copier pour WhatsApp :",
+            value=whatsapp_txt,
+            height=185,
+            key="popup_wa_copy_txt",
+        )
 
 @st.dialog("➕ Ajouter un nouveau joueur", width="medium")
 def _show_add_player_popup():
